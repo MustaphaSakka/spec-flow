@@ -1,5 +1,7 @@
 # Machine à états du workflow
 
+> **M3** : les déclencheurs événementiels M3 (événements SDD, événements Human Approval `WORKFLOW_GATE`, étapes/leases, escalade sur obsolescence) sont précisés dans [`workflow-orchestrator.md`](../architecture/workflow-orchestrator.md).
+
 L'orchestrateur (`workflow`) est l'unique propriétaire de l'état d'un `WorkflowRun`. La table de transitions ci-dessous est **normative** : toute transition non listée est refusée (HTTP 409 / erreur de domaine) et auditée sans modifier l'état.
 
 ## 1. États

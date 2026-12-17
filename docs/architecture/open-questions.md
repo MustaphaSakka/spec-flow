@@ -24,11 +24,11 @@ Ce document distingue les **hypothèses prises en M0** (raisonnables, révisable
 | **OQ-01** | Quel runtime d'isolation pour le bac à sable ? | Conteneurs durcis (recommandation v0 : non-root, read-only, réseau restreint, cgroups) vs **gVisor** (recommandé pour la cible si disponible) vs microVM (Firecracker). | M2/M3 (avant exécution de code) | Sécurité (évasion), performance, coût opérationnel |
 | **OQ-02** | Quels fournisseurs LLM sont autorisés, avec quelles classifications de données et quelle résidence ? | Liste par classification ; recommandation : port `LlmGateway`, fournisseurs approuvés par politique, aucun contenu secret dans les prompts. | M1 (avant premiers agents) | Conformité, coût, disponibilité |
 | **OQ-03** | Choix du stockage objet en production (S3, GCS, MinIO…) et chiffrement au repos. | Signer un `ContentStorePort` ; `minio`/S3-compatible recommandé pour la portabilité. | M1 | Exploitation, coût |
-| **OQ-04** | Authentification des approbateurs : GitHub OAuth/App user-to-server, OIDC d'entreprise (recommandé si existant), ou IdP externe ? | OIDC d'entreprise recommandé ; GitHub comme option. | M2 | Sécurité, UX, effort |
-| **OQ-05** | Seuils par défaut de classification de risque et politique d'approbation (taille maximale, chemins sensibles, gates par défaut, `four-eyes`). | Proposer un profil « conservateur » initial : porte `PR` obligatoire pour MEDIUM+, `SPEC`/`PLAN` si ambiguïté/rupture, `four-eyes` pour HIGH/CRITICAL. | M1 | Gouvernance, friction |
-| **OQ-06** | Durées de rétention (artefacts, logs, traces, audit, workspaces) et exigences de conformité éventuelles. | Audit long (ex. 1 an+, à confirmer) ; logs applicatifs et traces plus courts ; workspaces détruits rapidement. | M1 | Coût de stockage, conformité |
+| **OQ-04** | Authentification des approbateurs : GitHub OAuth/App user-to-server, OIDC d'entreprise (recommandé si existant), ou IdP externe ? | Port `IdentityProviderPort` défini en M3 (ADR-0022) ; choix du fournisseur et de l'UX d'authentification encore ouverts à trancher avant M3.2 en production. | M3.2 | Sécurité, UX, effort |
+| **OQ-05** | Seuils par défaut de classification de risque et politique d'approbation (taille maximale, chemins sensibles, gates par défaut, `four-eyes`). | Port `ApprovalPolicyEvaluator`/politiques versionnées défini en M3 ; valeurs et profil par défaut encore ouverts (recommandation conservatrice M0). | M3.2 | Gouvernance, friction |
+| **OQ-06** | Durées de rétention (artefacts, logs, traces, audit, workspaces, inbox/outbox/DLQ/approbations) et exigences de conformité éventuelles. | M3 identifie les besoins de rétention pour `eventing`, `workflow`, `approval` ; valeurs à confirmer. Recommandation : audit long, logs/traces plus courts, DLQ traitée selon SLA. | M3 | Coût de stockage, conformité |
 | **OQ-07** | Plateforme d'évaluation : Langfuse seul, jeu d'évaluation maison versionné, ou combine ? | Jeux de référence versionnés dans le dépôt + Langfuse pour l'observabilité/online scores. | M4 (avant mise en prod des agents) | Qualité, coût |
-| ~~**OQ-08**~~ **Tranché M1** | Politique de concurrence par Issue (un seul workflow actif par Issue ? plusieurs ?) et par dépôt. | **Décision** : un seul `IssueIntake`/`WorkflowRequested` par `(repository_id, issue_number)` en M1 (contrainte unique) ; contrainte « workflow actif » portée par `workflow` en M2 ; relance après fin = OQ-15. Voir ADR-0013. | M1 ✔ | Concurrence, idempotence |
+| ~~**OQ-08**~~ **Tranché M1 + M3** | Politique de concurrence par Issue (un seul workflow actif par Issue ? plusieurs ?) et par dépôt. | **M1** : un `IssueIntake`/`WorkflowRequested` par `(repository_id, issue_number)`. **M3** : un seul `WorkflowRun` actif par `(repository_id, issue_number)` via index unique partiel ; courses résolues en doublon idempotent. Voir ADR-0013 et ADR-0021. | M1/M3 ✔ | Concurrence, idempotence |
 | ~~**OQ-09**~~ **Tranché M1** | Type de déclenchement : toutes les Issues, labels dédiés, ou opt-in par mainteneur ? | **Décision** : opt-in par label dédié configurable par dépôt (défaut `specflow`), actions `opened`/`labeled`/`reopened`, Issue ouverte, dépôt actif. Voir ADR-0013. | M1 ✔ | Coût, UX |
 | **OQ-10** | Les tests ajoutés par le Testing Agent sont-ils committés sur la même branche que le code ? | Recommandation : oui, sur la branche du workflow, avec traçabilité. | M3 | Revue, workflow Git |
 | **OQ-11** | Sort des branches/PR en cas d'annulation ou d'échec après création de PR. | Laisser la PR/branche à l'humain (SpecFlow ne ferme pas) vs fermer automatiquement — recommandation : ne pas fermer, signaler. | M2 | Gouvernance, UX |
@@ -40,7 +40,7 @@ Ce document distingue les **hypothèses prises en M0** (raisonnables, révisable
 
 | ID | Question | Options / recommandation | À trancher avant | Impact |
 |---|---|---|---|---|
-| **OQ-15** | Comment ré-exécuter un workflow pour une Issue déjà traitée (après terminaison) ? | Nouveau label/relance explicite, réouverture, ou commande opérateur ; nécessite une notion de cycle dans l'idempotence (`github:issue:{repo}:{issue_number}:{cycle}`) et une contrainte partielle « workflow actif » côté `workflow`. | M2/M3 | Idempotence, schéma `issue_intakes`, UX |
+| **OQ-15** | Comment ré-exécuter un workflow pour une Issue déjà traitée (après terminaison) ? | **M3 (partiel)** : relance **manuelle** `RerunWorkflow` par mainteneur/opérateur depuis un état terminal, créant un nouveau cycle lié (`cycle+1`, clé `manual-rerun:...`). La réactivation automatique depuis GitHub après terminaison reste ouverte (évolution M1/intake nécessaire). Voir ADR-0021. | M3 partiel ; reste M4+ | Idempotence, schéma `issue_intakes`, UX |
 | **OQ-16** | Mode de configuration du registre des dépôts autorisés (`registered_repositories`) | Seed par migration/fichier YAML de configuration en M1 ; API d'administration ultérieure. | M1/M2 | Exploitation, sécurité |
 
 ## 4. Questions ouvertes issues de M2
@@ -54,7 +54,16 @@ Ce document distingue les **hypothèses prises en M0** (raisonnables, révisable
 
 Prérequis ouverts pour l'implémentation M2 : **OQ-03** (stockage objet derrière `ContentStorePort`), **OQ-04** (authentification des approbateurs), **OQ-05** (seuils/approbations par défaut), **OQ-06** (rétention des artefacts/contenus/audits).
 
-## 5. Décisions explicitement tranchées en M0 (rappel)
+## 5. Questions ouvertes issues de M3
+
+| ID | Question | Options / recommandation | À trancher avant | Impact |
+|---|---|---|---|---|
+| **OQ-21** | API HTTP/UI publique d'approbation et canaux de notification/alerte (e-mail, chat) | M3 livre services applicatifs et workers seulement ; définir contrat HTTP/UI et notifications en M4/hors périmètre. | M4 | UX, sécurité, effort |
+| **OQ-22** | Politique de rejeu DLQ (automatique après déploiement d'adaptateur vs manuel) et rétention des messages rejoués | Rejeu manuel opérateur audité par défaut ; automatique uniquement après validation. | Implémentation M3.1 | Exploitation, risque |
+| **OQ-23** | Réconciliation : réparation automatique vs alerte seule pour workflows bloqués/approbations échues | Réparations idempotentes limitées (relance remise/traitement) ; escalade/alerte pour le reste. | Implémentation M3.1 | Fiabilité, risque de transitions indues |
+| **OQ-24** | Faut-il enrichir les événements M2 v2 en `correlation_id`/`causation_id` (évolution additive) ou conserver la résolution par port SDD ? | Conserver la résolution par port en M3 (aucun changement M2) ; évaluer une version v2 additive plus tard. | M4 / évolution M2 | Corrélation, coût requêtes |
+
+## 6. Décisions explicitement tranchées en M0 (rappel)
 
 - Monolithe modulaire hexagonal ; pas de microservices (ADR-0001).
 - Orchestrateur déterministe, agents non autonomes (ADR-0002).
@@ -68,7 +77,7 @@ Prérequis ouverts pour l'implémentation M2 : **OQ-03** (stockage objet derriè
 - État courant + log d'événements, pas d'event sourcing complet (ADR-0010).
 - Prompts versionnés immuables et sorties structurées (ADR-0011).
 
-## 6. Conditions de sortie de M0
+## 7. Conditions de sortie de M0
 
 M0 est considéré validé lorsque :
 1. La proposition OpenSpec `m0-architecture-cadrage` est revue et validée (`openspec validate --strict` OK).

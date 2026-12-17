@@ -88,6 +88,19 @@ Ce document recense les exigences fonctionnelles (FR) et non fonctionnelles (NFR
 | FR-43 | Le moteur SHALL persister transactionnellement dans PostgreSQL avec outbox, stocker les contenus via un port adressé par hash et journaliser les opérations sensibles en append-only. | `specification-management` |
 | FR-44 | Le moteur SHALL être indépendant d'OpenSpec et traiter tout contenu d'artefact comme une donnée non fiable (protection contre injections, HTML/script, bornes). | `specification-management`, `governance-security` |
 
+### 1.9 Workflow Orchestration & Human Approval (M3)
+
+| ID | Exigence | Capacité |
+|---|---|---|
+| FR-45 | Le système SHALL consommer les outbox M1/M2/M3 via un relais et une inbox transactionnelle avec livraison at-least-once et effets métier idempotents. | `event-delivery` |
+| FR-46 | La consommation SHALL supporter leases/fencing, retry borné avec backoff/jitter, Dead Letter Queue, recovery après redémarrage et reconciliation. | `event-delivery` |
+| FR-47 | L'orchestrateur SHALL créer un `WorkflowRun` idempotent depuis `WorkflowRequested.v1`, garantir un seul workflow actif par Issue et appliquer la machine à états M0 avec gardes explicites. | `workflow-orchestration` |
+| FR-48 | L'orchestrateur SHALL gérer étapes, tentatives, leases/heartbeat/timeouts, retries, reprise après incident et relance manuelle créant un nouveau cycle lié. | `workflow-orchestration` |
+| FR-49 | L'orchestrateur SHALL réagir aux événements SDD et Human Approval via inbox, suspendre aux portes, escalader sur obsolescence/invalidation et ne jamais laisser un agent/LLM piloter l'état. | `workflow-orchestration` |
+| FR-50 | Human Approval SHALL gérer des demandes typées (artefact exact ou porte de workflow), décisions humaines authentifiées/autorisées, expiration, révocation et historique auditables. | `human-approval` |
+| FR-51 | Human Approval SHALL intégrer le port `ApprovalGateway` du SDD Engine et propager décisions/expirations/révocations via un pont événementiel idempotent sans modifier les contrats M2. | `human-approval`, `specification-management` |
+| FR-52 | Le système SHALL fournir l'observabilité M3 (logs/traces corrélés, métriques de lag/retries/DLQ/leases/workflows/approbations) et des alertes sur événements bloqués et workflows/approbations en attente. | `event-delivery`, `workflow-orchestration`, `human-approval`, `observability-evaluation` |
+
 ## 2. Exigences non fonctionnelles
 
 ### 2.1 Sécurité

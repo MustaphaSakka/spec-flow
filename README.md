@@ -2,7 +2,7 @@
 
 **Plateforme multi-agent de développement logiciel pilotée par les spécifications (Spec-Driven Development), de la GitHub Issue à la Pull Request.**
 
-> Statut : **M0 — validé et archivé ; M1 — implémenté** (archivage OpenSpec en attente de revue) ; **M2 — Production SDD Engine : implémenté** (revue et archivage OpenSpec en attente). Aucun orchestrateur, agent ni appel LLM n'est implémenté.
+> Statut : **M0 — validé et archivé ; M1 — implémenté** (archivage OpenSpec en attente de revue) ; **M2 — Production SDD Engine : implémenté** (revue et archivage OpenSpec en attente) ; **M3 — Workflow Orchestration & Human Approval : cadrage en revue** (aucun code). Aucun orchestrateur, agent ni appel LLM n'est implémenté.
 
 ## Vision
 
@@ -85,6 +85,9 @@ GitHub Issue ──▶ [ Ingestion ] ──▶ Orchestrateur (machine à états 
 | [`docs/architecture/`](docs/architecture/overview.md) | Architecture cible, C4 (contexte, conteneurs, composants), agents, observabilité, questions ouvertes |
 | [`docs/architecture/github-integration.md`](docs/architecture/github-integration.md) | Module M1 d'ingestion GitHub : domaine, ports, contrats, diagrammes de séquence, tests |
 | [`docs/architecture/sdd-engine.md`](docs/architecture/sdd-engine.md) | M2 — Production SDD Engine : architecture, agrégats, validation, traçabilité, approbations, contrats agents |
+| [`docs/architecture/event-delivery.md`](docs/architecture/event-delivery.md) | M3 — Consommation fiable des outbox M1/M2/M3 : relais, inbox, leases, retry, DLQ, recovery, reconciliation |
+| [`docs/architecture/workflow-orchestrator.md`](docs/architecture/workflow-orchestrator.md) | M3 — Workflow Orchestrator déterministe : machine à états, étapes, leases, reprise, relance |
+| [`docs/architecture/human-approval.md`](docs/architecture/human-approval.md) | M3 — Human Approval : demandes, décisions, expiration, révocation, intégration SDD |
 | [`docs/specifications/sdd-artifacts.md`](docs/specifications/sdd-artifacts.md) | M2 — Catalogue canonique des artefacts SDD, schémas, profils et modes d'approbation |
 | [`docs/roadmap.md`](docs/roadmap.md) | Roadmap des milestones et dépendances |
 | [`docs/integrations/github-app.md`](docs/integrations/github-app.md) | Configuration GitHub App, permissions, webhooks, signature et rotation des secrets |
@@ -108,7 +111,7 @@ Workflow : toute évolution ultérieure passe par une proposition OpenSpec (`pro
 
 ## Points restant à arbitrer
 
-Les hypothèses et décisions ouvertes sont listées dans [`docs/architecture/open-questions.md`](docs/architecture/open-questions.md) (runtime de sandbox, fournisseurs LLM et résidence des données, authentification des approbateurs, stockage objet, seuils de risque par défaut, plateforme d'évaluation). OQ-08, OQ-09 et OQ-13 sont tranchées en M1 (ADR-0013, ADR-0014) ; OQ-15 (ré-exécution après workflow terminé) et OQ-16 (configuration du registre des dépôts) restent ouvertes ; M2 ajoute OQ-17 à OQ-20. Aucune ne bloque la validation de M0 ; elles devront être tranchées avant les phases concernées.
+Les hypothèses et décisions ouvertes sont listées dans [`docs/architecture/open-questions.md`](docs/architecture/open-questions.md) (runtime de sandbox, fournisseurs LLM et résidence des données, authentification des approbateurs, stockage objet, seuils de risque par défaut, plateforme d'évaluation). OQ-08, OQ-09 et OQ-13 sont tranchées en M1 (ADR-0013, ADR-0014) ; OQ-15 est partiellement traité en M3 (relance manuelle ; réactivation GitHub automatique encore ouverte), OQ-16 reste ouverte ; M2 ajoute OQ-17 à OQ-20 ; M3 ajoute OQ-21 à OQ-24. Aucune ne bloque la validation de M0 ; elles devront être tranchées avant les phases concernées.
 
 ## M1 — Intégration GitHub
 
@@ -132,3 +135,9 @@ Documents : [`docs/architecture/sdd-engine.md`](docs/architecture/sdd-engine.md)
 Implémenté dans `src/specflow/specification/` conformément à `openspec/changes/m2-production-sdd-engine/` : canonicalisation `SPEC-CANON-JSON v1` et hash SHA-256 avec séparation de domaine type/schema, catalogue JSON Schema 2020-12 + contrats Pydantic, agrégats `SpecificationScope`, `Artifact` (versions, cycle `DRAFT → VALIDATED → APPROVED → SUPERSEDED`, `ApprovalBinding`), `ValidationReport`, `ExternalReference`, `TraceLink`, validations déterministes + analyse sémantique consultative, graphe de traçabilité/couverture, propagation `STALE`, services applicatifs agents idempotents/concurrence optimiste, persistance PostgreSQL + contenu adressé par hash + outbox + audit chaîné, migration `0002_m2_specification_engine`.
 
 Limites assumées : `Human Approval` n'est pas implémenté (port + adaptateur en mémoire pour tests), stockage objet réel non branché (adaptateur système de fichiers pour dev/test), aucune API HTTP d'administration, aucun agent/orchestrateur. Voir `docs/architecture/sdd-engine.md` §13.
+
+## M3 — Workflow Orchestration & Human Approval (cadrage)
+
+La proposition `openspec/changes/m3-workflow-orchestration-human-approval/` définit : la consommation fiable des outbox M1/M2/M3 (at-least-once, inbox transactionnelle, leases/fencing, retry backoff+jitter, DLQ, recovery, reconciliation), le Workflow Orchestrator déterministe (intake `WorkflowRequested.v1`, unicité active par Issue, machine à états M0, étapes/leases/timeouts, relance manuelle, outbox/audit) et Human Approval autonome (demandes typées artefact/porte de workflow, décisions humaines authentifiées/autorisées, expiration, révocation, politiques/identité par ports, intégration `ApprovalGateway`/pont SDD sans modification M2). Livraison recommandée en deux incréments M3.1 (Event Delivery + Orchestrator) et M3.2 (Human Approval + intégration) dans un seul changement OpenSpec.
+
+Documents : [`docs/architecture/event-delivery.md`](docs/architecture/event-delivery.md), [`workflow-orchestrator.md`](docs/architecture/workflow-orchestrator.md), [`human-approval.md`](docs/architecture/human-approval.md), ADR-0020 à ADR-0023, [`docs/roadmap.md`](docs/roadmap.md). **Aucune implémentation, migration, endpoint ou worker n'est inclus dans M3 ; validation M3 requise avant tout développement.**

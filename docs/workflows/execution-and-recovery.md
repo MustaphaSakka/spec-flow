@@ -1,5 +1,7 @@
 # Exécution, persistance, erreurs et reprise
 
+> **M3** : la stratégie commune de consommation fiable des outbox (relais, inbox, leases, retry, DLQ, recovery, reconciliation, scénarios de panne 1–10) est détaillée dans [`event-delivery.md`](../architecture/event-delivery.md) ; l'orchestration M3 dans [`workflow-orchestrator.md`](../architecture/workflow-orchestrator.md).
+
 Ce document décrit comment l'orchestrateur exécute la machine à états de manière fiable, idempotente et reprenable. Voir [`state-machine.md`](state-machine.md) pour les états et transitions et [`ADR-0003`](../adr/0003-postgresql-outbox.md).
 
 ## 1. Modèle de persistance logique

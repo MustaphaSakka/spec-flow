@@ -127,6 +127,8 @@ flowchart TB
 
 > **M2 — Production SDD Engine** : la décomposition détaillée du module `specification` (agrégats, validation multi-niveaux, graphe de traçabilité, stockage adressé par hash) est dans [`sdd-engine.md`](sdd-engine.md).
 
+> **M3 — Orchestration & Human Approval** : ajout des modules `workflow` (Workflow Orchestrator), `human_approval` et du support `event_delivery` ; voir [`event-delivery.md`](event-delivery.md), [`workflow-orchestrator.md`](workflow-orchestrator.md), [`human-approval.md`](human-approval.md).
+
 ## Composants clés
 
 ### Module `workflow`

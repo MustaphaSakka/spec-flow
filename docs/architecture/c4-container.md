@@ -59,6 +59,8 @@ flowchart TB
 
 > **M2** : le conteneur applicatif hébergera le module `specification` (Production SDD Engine) décrit dans [`sdd-engine.md`](sdd-engine.md) ; aucun conteneur supplémentaire n'est introduit.
 
+> **M3** : le monolithe hébergera en plus les modules `workflow`, `human_approval` et `event_delivery` (workers de consommation/relais) ; aucun conteneur supplémentaire ni broker n'est introduit. Voir [`event-delivery.md`](event-delivery.md).
+
 ## Choix structurants
 
 - **API et worker séparés par rôle, pas par service** : même artefact applicatif, scales indépendants ; la cohérence passe par PostgreSQL (le worker poll l'outbox et les états ; l'API écrit des commandes).

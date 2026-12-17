@@ -1,18 +1,19 @@
 # Bounded Contexts
 
-SpecFlow est modélisé en **Domain-Driven Design**. Le domaine est découpé en sept bounded contexts métier/support et deux contextes transverses. Chaque bounded context correspond à un module du monolithe et à une capacité OpenSpec.
+SpecFlow est modélisé en **Domain-Driven Design**. Le domaine est découpé en huit bounded contexts métier/support et deux contextes transverses. Chaque bounded context correspond à un module du monolithe et à une capacité OpenSpec.
 
 ## Vue d'ensemble
 
 | Bounded context | Classification | Capacité OpenSpec | Responsabilité principale |
 |---|---|---|---|
-| **Workflow** | Core domain | `workflow-orchestration` | Cycle de vie déterministe d'un workflow Issue → PR, machine à états, reprise |
+| **Workflow** | Core domain | `workflow-orchestration` | Orchestrateur déterministe M3 : cycle de vie d'un workflow Issue → PR, machine à états, étapes/leases, reprise, relance |
 | **Specification** | Core domain | `specification-management` | Production SDD Engine : catalogue et artefacts canoniques, cycle de vie, validation multi-niveaux, traçabilité, liaisons d'approbation |
 | **Agent Execution** | Supporting | `agent-execution` | Invocation contrôlée des agents, outils, sorties structurées, traçabilité |
-| **Human Approval** | Supporting | `human-approval` | Demandes d'approbation, décisions humaines, expiration, révocation |
+| **Human Approval** | Supporting | `human-approval` | Bounded context autonome : demandes typées, décisions humaines, expiration, révocation, politiques/identité par ports |
 | **Code Repository** | Supporting | `code-repository` | Intégration GitHub, espaces de travail isolés, branches, PR |
 | **Quality & Review** | Supporting | `quality-review` | Preuves de tests, revue, portes qualité, traçabilité des exigences |
 | **GitHub Integration** | Supporting (entrant) | `github-integration` | Réception sécurisée des webhooks GitHub, activation des Issues, normalisation, préparation `WorkflowRequested` |
+| **Event Delivery** | Supporting transverse | `event-delivery` | Relais outbox M1/M2/M3, inbox transactionnelle, leases/fencing, retry, DLQ, recovery, reconciliation |
 | **Governance** | Supporting transverse | `governance-security` | Politiques d'outils, classification de risque, décisions de politique, audit |
 | **Observability & Evaluation** | Supporting transverse | `observability-evaluation` | Traces, métriques, coûts, versionnement des prompts, évaluation |
 
@@ -32,6 +33,7 @@ flowchart LR
         CR["Code Repository"]
         QR["Quality &amp; Review"]
         GI["GitHub Integration"]
+        ED["Event Delivery"]
     end
     subgraph Transverse["Transverse"]
         GOV["Governance"]
@@ -51,7 +53,11 @@ flowchart LR
     QR -->|"PolicyDecision (portes)"| GOV
     CR -->|"vérifie politique d'écriture"| GOV
     GI -->|"vérifie registre / politique"| GOV
-    GI -.->|"WorkflowRequested.v1 (outbox, M2)"| WF
+    GI -.->|"WorkflowRequested.v1 (outbox)"| ED
+    SPEC -.->|"Artifact* / Approval* (outbox)"| ED
+    ED -->|"inbox idempotente (at-least-once)"| WF
+    ED -->|"inbox décisions / pont"| HA
+    ED -.->|"pont Approval* ARTIFACT"| SPEC
 
     WF -.->|"traces / événements<br/>(OpenTelemetry, outbox)"| OBS
     AE -.->|"traces / coûts"| OBS
@@ -66,13 +72,14 @@ flowchart LR
 
 ## Détail des contextes
 
-### 1. Workflow (Core)
+### 1. Workflow — Workflow Orchestrator (Core, M3)
 
-- **Problème** : garantir qu'un changement progresse de manière fiable et prévisible, avec suspension/reprise, sans qu'un agent ne décide de son propre enchaînement.
-- **Possède** : l'état courant d'un `WorkflowRun`, les transitions, les tentatives, les budgets, la politique de retry, les événements de cycle de vie, l'orchestration des étapes.
-- **Ne possède pas** : le contenu des artefacts, les décisions d'approbation, les résultats de tests, les données GitHub, les permissions internes.
-- **Frontières** : c'est le seul composant qui décide « quoi et quand » ; il délègue « comment » aux autres contextes via des ports.
-- **Événements clés** : `WorkflowStarted`, `StepEntered`, `AgentResultAccepted`, `WorkflowSuspended`, `WorkflowResumed`, `WorkflowCompleted`, `WorkflowFailed`, `WorkflowCancelled`.
+- **Problème** : garantir qu'un changement progresse de manière fiable et prévisible, avec suspension/reprise, sans qu'un agent ou un LLM ne décide de son propre enchaînement.
+- **Possède** : `WorkflowRun` (états, cycles, scope lié, compteurs, limites), `WorkflowStep`/`StepAttempt` (leases, tentatives, timeouts), la table de transitions et gardes, les commandes d'orchestration (`CancelWorkflow`, `RerunWorkflow`), les événements de cycle de vie et l'historique.
+- **Ne possède pas** : le contenu/génération des artefacts, les décisions d'approbation, l'identité des humains, les résultats de tests, le code/PR, les données GitHub.
+- **Frontières** : seul propriétaire de l'état ; consomme `WorkflowRequested.v1`, les événements SDD `Artifact*` et les événements Human Approval de type `WORKFLOW_GATE` via inbox ; délègue l'exécution des étapes à `StepExecutorPort` (M4) ; aucun LLM/agent/PR en M3.
+- **Événements clés** : `WorkflowStarted`, `StepScheduled`, `StepAttemptRecorded`, `WorkflowSuspended`, `WorkflowResumed`, `WorkflowEscalated`, `WorkflowCompleted`, `WorkflowFailed`, `WorkflowCancelled`.
+- **Détails** : [`workflow-orchestrator.md`](../architecture/workflow-orchestrator.md), [`event-delivery.md`](../architecture/event-delivery.md), ADR-0021.
 
 ### 2. Specification (Core — Production SDD Engine)
 
@@ -90,12 +97,14 @@ flowchart LR
 - **Ne possède pas** : les transitions d'état, la décision de lancer une étape, l'approbation, l'écriture GitHub directe.
 - **Événements clés** : `AgentInvocationRequested`, `AgentInvocationCompleted`, `AgentInvocationFailed`, `ToolCallDenied`.
 
-### 4. Human Approval (Supporting)
+### 4. Human Approval (Supporting, M3)
 
-- **Problème** : recueillir des décisions humaines contestables et vérifiables, liées à une version exacte d'artefact.
-- **Possède** : `ApprovalRequest`, décisions (`ApprovalDecision`), échéances, révocations, règles d'autorisation des approbateurs.
-- **Ne possède pas** : la définition des règles de risque (Governance), l'état du workflow (Workflow), la décision de conformité d'un artefact (Specification Management).
+- **Problème** : recueillir des décisions humaines contestables et vérifiables, liées à une cible exacte (version d'artefact ou porte de workflow), avec expiration, révocation et séparation des statuts.
+- **Possède** : `ApprovalRequest` (cible `ARTIFACT` ou `WORKFLOW_GATE`, politique versionnée, échéance), `ApprovalDecision`, `ApprovalHistoryEntry`, expiration planifiée, révocation, autorisations d'approbateurs via ports.
+- **Ne possède pas** : l'identité réelle des humains (port d'identité externe), les seuils de risque globaux (Governance/port de politique), l'état du workflow (Workflow), le statut/décision de conformité d'un artefact (Specification Management).
+- **Frontières** : adaptateur `ApprovalGateway` pour le SDD Engine et pont événementiel idempotent vers ses commandes existantes ; aucune écriture dans les schémas `specification`/`workflow` ; agents jamais approbateurs ; OQ-04/OQ-05 non tranchées (ports + adaptateurs de test/config).
 - **Événements clés** : `ApprovalRequested`, `ApprovalGranted`, `ApprovalRejected`, `ApprovalExpired`, `ApprovalRevoked`.
+- **Détails** : [`human-approval.md`](../architecture/human-approval.md), ADR-0022.
 
 ### 5. Code Repository (Supporting)
 
@@ -132,6 +141,14 @@ flowchart LR
 - **Problème** : rendre le système mesurable, débogable et améliorable sans polluer le domaine.
 - **Possède** : traces OpenTelemetry, métriques, logs structurés expurgés, registre de prompts versionnés, jeux d'évaluation et résultats.
 - **Ne possède pas** : l'état métier ; consomme des événements et de la télémétrie en lecture seule.
+
+### 10. Event Delivery (Supporting transverse, M3)
+
+- **Problème** : consommer de façon fiable les outbox M1/M2/M3 sans broker, avec livraison at-least-once, effets idempotents et reprise après incident.
+- **Possède** : enveloppe normalisée `EventEnvelope.v1`, relais d'outbox, inbox centralisée (`eventing.inbox_messages`), leases/fencing, retry backoff+jitter, Dead Letter Queue, recovery, reconciliation, métriques/alertes de consommation.
+- **Ne possède pas** : la logique métier des événements, les agrégats workflow/approbation/artefacts, les tables d'outbox productrices (chaque producteur expose un `OutboxSourcePort`).
+- **Frontières** : `sdd_events` M2 reste un journal d'audit, l'outbox est l'unique source de livraison ; aucun accès SQL direct aux tables des modules ; les handlers consommateurs sont dans leurs modules.
+- **Détails** : [`event-delivery.md`](../architecture/event-delivery.md), ADR-0020.
 
 ## Règles d'intégration
 

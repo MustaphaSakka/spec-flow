@@ -128,3 +128,36 @@ Vocabulaire canonique partagé par le produit, la documentation, le code et les 
 | Demande de workflow | `WorkflowRequested` | Événement versionné `WorkflowRequested.v1` écrit dans l'outbox pour préparer le `WorkflowRun` futur ; jamais créé dans M1. |
 | Signataire webhook | `WebhookSignature` | En-tête `X-Hub-Signature-256` (`sha256=<hex>`) vérifié par HMAC SHA-256 sur le corps brut. |
 | Secret de webhook | `WebhookSecret` | Secret partagé avec GitHub pour signer les livraisons ; courant et précédent pendant une rotation. |
+
+## Orchestration, Human Approval et Event Delivery (M3)
+
+| Terme | Identifiant | Définition |
+|---|---|---|
+| WorkflowRun | `WorkflowRun` | Agrégat d'exécution d'un changement : issue source, scope SDD, état, cycle, révision, limites. |
+| Cycle de workflow | `CycleNumber` | Numéro de cycle d'un WorkflowRun pour une même Issue ; incrémenté par une relance explicite. |
+| Étape | `WorkflowStep` | Unité d'exécution d'un workflow (`PENDING`, `LEASED`, `SUCCEEDED`, `FAILED`, `CANCELLED`), avec tentatives et leases. |
+| Tentative d'étape | `StepAttempt` | Exécution numérotée d'une étape, historisée, identifiée par `(runId, stepName, attempt)`. |
+| Lease d'étape | `StepLease` | Bail temporaire attribué à un worker pour exécuter une étape (propriétaire, échéance, heartbeat, fencing). |
+| Relance | `RerunWorkflow` | Commande humaine autorisée créant un nouveau cycle lié pour un workflow terminal. |
+| Annulation | `CancelWorkflow` | Commande idempotente arrêtant un workflow à un point sûr sans planifier de suite. |
+| Escalade | `Escalation` | Suspension nécessitant une intervention humaine (obsolescence, approbation invalidée, limites, blocage). |
+| Exécuteur d'étape | `StepExecutorPort` | Port déléguant l'exécution d'une étape (M4 agents) sans transfert de propriété de l'état. |
+| Événement de workflow | `WorkflowEvent` | Événement versionné d'orchestration (`WorkflowStarted`, `StepScheduled`, `WorkflowEscalated`, etc.). |
+| Demande d'approbation | `ApprovalRequest` | Demande typée ciblant un artefact exact ou une porte de workflow, avec politique, échéance et statut propre. |
+| Cible d'approbation | `ApprovalTarget` | `ARTIFACT` (`ArtifactRef` exact) ou `WORKFLOW_GATE` (`workflowRunId`, porte, hash de contexte). |
+| Décision d'approbation | `ApprovalDecision` | Verdict humain unique (`APPROVED`/`REJECTED`) avec approbateur vérifié, horodatage, motif et hash cible. |
+| Statut de demande | `ApprovalStatus` | `PENDING`, `APPROVED`, `REJECTED`, `EXPIRED`, `REVOKED` (distinct du statut d'artefact et de l'état du workflow). |
+| Expiration d'approbation | `ApprovalExpired` | Passage automatique d'une demande/approbation échue et événement associé. |
+| Révocation | `ApprovalRevoked` | Annulation humaine motivée d'une approbation ou demande en attente. |
+| Identité d'approbateur | `ApproverPrincipal` | Identité vérifiée par un port externe (sujet, rôles) sans stockage de secrets. |
+| Politique d'approbation | `ApprovalPolicy` | Règles versionnées (rôles, `four-eyes`, échéances, seuils) évaluées via port ou instantané. |
+| Pont SDD | `ApprovalBridge` | Consommateur idempotent des événements `Approval*` vers les commandes M2 existantes. |
+| Enveloppe d'événement | `EventEnvelope` | Contrat interne normalisé (`envelopeVersion`, source, eventId, type, schemaVersion, agrégat, idempotencyKey, corrélation, payload). |
+| Relais d'outbox | `OutboxRelay` | Composant qui remet les événements d'outbox vers les inbox des consommateurs abonnés. |
+| Inbox | `InboxMessage` | Message reçu par un consommateur, dédupliqué par `(consumerName, sourceModule, sourceEventId)`. |
+| Lease de consommation | `LeaseOwner` | Propriétaire temporaire d'un message d'inbox ; vérifié au commit (fencing). |
+| Backoff et jitter | `RetryPolicy` | Politique de nouvelle tentative bornée avec délai exponentiel et aléa. |
+| Dead Letter Queue | `DeadLetter` | Isolation des événements invalides ou définitivement en échec, avec motif et rejeu audité. |
+| Recovery | `Recovery` | Reprise après redémarrage des outbox non publiées, messages en attente et leases expirés. |
+| Réconciliation | `Reconciliation` | Détection des incohérences (retards, leases, DLQ, workflows bloqués, approbations échues). |
+| Corrélation / causation | `CorrelationId`, `CausationId` | Identifiants reliant un événement à une chaîne causale et à un workflow/de une décision. |

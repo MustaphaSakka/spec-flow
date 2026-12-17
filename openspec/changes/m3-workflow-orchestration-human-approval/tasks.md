@@ -1,0 +1,62 @@
+# Tasks — M3 : Workflow Orchestration & Human Approval
+
+> Tâches prévues après validation du cadrage M3. Aucune n'est exécutée pendant ce cadrage. Livraison recommandée en deux incréments (M3.1 puis M3.2), dans un seul changement OpenSpec.
+
+## 1. Socle Event Delivery (M3.1)
+
+- [ ] 1.1 Créer le module `event_delivery` (domaine de support, ports, adapters) et la migration Alembic du schéma `eventing` (`inbox_messages`, `dead_letters`, `relay_attempts`, `subscriptions`) avec contraintes uniques et index ; vérifier `upgrade`/`downgrade`/`upgrade` sur PostgreSQL vierge
+- [ ] 1.2 Implémenter l'enveloppe `EventEnvelope.v1` et les adaptateurs `OutboxSourcePort` M1/M2 (lecture de `outbox_events` uniquement, normalisation payloads/corrélation/clé d'idempotence, sans modification des payloads) ; vérifier par tests que M1 et M2 sont correctement normalisés et que `sdd_events` n'est jamais livré
+- [ ] 1.3 Implémenter le relais d'outbox transactionnel : claim par `FOR UPDATE SKIP LOCKED`, insertion idempotente des inbox par consommateur abonné, `mark_published` atomique, publication sans consommateur ; vérifier absence de perte et doublons ignorés
+- [ ] 1.4 Implémenter `InboxPort` (claim avec lease/fencing, heartbeat, `mark_processed` conditionnel, `reschedule`, `dead_letter`, `replay`) et le repo PostgreSQL ; vérifier qu'un lease perdu ne peut pas confirmer ses effets
+- [ ] 1.5 Implémenter la classification d'erreurs, le backoff exponentiel avec jitter, le nombre maximal de tentatives et le passage en Dead Letter Queue ; vérifier retries, DLQ et rejeu opérateur idempotent/audité
+- [ ] 1.6 Implémenter le recovery au démarrage/périodique (outbox non publiée, leases expirés, messages en attente) et les requêtes/worker de réconciliation ; vérifier les scénarios de crash/reprise 1 à 10
+- [ ] 1.7 Émettre logs structurés, traces OpenTelemetry et métriques (lag outbox, pending, retries, DLQ, leases expirés) ; vérifier l'expurgation et les alertes de seuil
+
+## 2. Workflow Orchestrator — domaine et machine à états (M3.1)
+
+- [ ] 2.1 Implémenter les value objects (`WorkflowRunId`, `StepName`, `WorkflowState`, `StepState`, `LeaseOwner`, `CycleNumber`, `WorkflowRequestRef`, etc.) et les invariants de base ; vérifier bornes et valeur par défaut
+- [ ] 2.2 Implémenter l'agrégat `WorkflowRun`, les entités `WorkflowStep`/`StepAttempt` et la table de transitions M0 avec gardes (état, artefact/approbation requis, compteurs, limites) ; vérifier chaque transition autorisée et chaque refus
+- [ ] 2.3 Implémenter l'idempotence de consommation de `WorkflowRequested.v1` (création `RECEIVED`, liaison scope SDD via port, clés uniques) et la contrainte partielle « un seul workflow actif par Issue » ; vérifier livraison dupliquée et création concurrente
+- [ ] 2.4 Implémenter les réactions aux événements M2 (`ArtifactValidated`, `ArtifactApproved`, `ArtifactSuperseded`, `ArtifactBecameStale`, `ApprovalBindingInvalidated`) avec résolution de corrélation via port de lecture SDD et escalade sur obsolescence/invalidation ; vérifier événements hors scope ignorés et transitions uniques
+- [ ] 2.5 Implémenter les réactions aux événements Human Approval de type `WORKFLOW_GATE` (granted/rejected/expired/revoked) et les gardes de suspension `AWAITING_*`/escalade ; vérifier l'idempotence
+- [ ] 2.6 Implémenter la planification des étapes, les tentatives et le port `StepExecutorPort` (aucun agent/LLM en M3) ; vérifier qu'un exécuteur absent laisse l'étape en attente sans faux succès
+- [ ] 2.7 Implémenter les leases d'étapes, heartbeat, timeouts, retries bornés et reprises après redémarrage ; vérifier expiration de lease, timeout et worker concurrent
+- [ ] 2.8 Implémenter les commandes `CancelWorkflow`, `RerunWorkflow` et reprise/abandon d'escalade (idempotence, version attendue, autorisation humaine, nouveau cycle lié) ; vérifier doublons, conflits, refus agent et absence de workflow actif
+
+## 3. Workflow Orchestrator — persistance, outbox et observabilité (M3.1)
+
+- [ ] 3.1 Créer la migration Alembic du schéma `workflow` (`workflow_runs`, `workflow_steps`, `step_attempts`, `workflow_commands`, `workflow_events`, `outbox_events`, index/contraintes partielles) ; vérifier migrations sur base vierge
+- [ ] 3.2 Implémenter les repositories, l'`UnitOfWork` transactionnelle et le verrouillage par workflow (ligne/optimiste) ; vérifier atomicité état + étape + inbox + outbox + audit et rollback complet
+- [ ] 3.3 Implémenter l'outbox workflow et les événements versionnés (`WorkflowStarted`, `StepScheduled`, `StepAttemptRecorded`, `WorkflowSuspended`, `WorkflowResumed`, `WorkflowEscalated`, `WorkflowCompleted`, `WorkflowFailed`, `WorkflowCancelled`) ; vérifier sérialisation, schémas et absence d'événement sur rollback
+- [ ] 3.4 Implémenter les actions de réconciliation/alertes spécifiques workflow (workflow actif bloqué, durée maximale, étapes sans progression) ; vérifier détection et escalade selon politique
+- [ ] 3.5 Écrire les tests de scénarios de panne 1–10 pour Event Delivery et Orchestrator (crash avant/dans/après traitement, lease expiré, concurrence, DLQ, redémarrage, défaillance PostgreSQL) via Testcontainers
+- [ ] 3.6 Écrire les tests d'architecture/import-linter pour `event_delivery` et `workflow` (domaine pur, application sans adapters, pas d'import croisé de domaines, pas de LLM) ; vérifier les contrats
+
+## 4. Human Approval — domaine, politiques et identité (M3.2)
+
+- [ ] 4.1 Implémenter les value objects et agrégats (`ApprovalRequest`, `ApprovalTarget` `ARTIFACT`/`WORKFLOW_GATE`, `ApprovalDecision`, historique) et le cycle de vie `PENDING → APPROVED|REJECTED|EXPIRED|REVOKED` ; vérifier toutes les transitions et refus
+- [ ] 4.2 Implémenter les ports `IdentityProviderPort` et `ApprovalPolicyEvaluator` avec adaptateurs de configuration/test (OIDC et seuils réels restant à trancher) et les règles d'autorisation/`four-eyes`/fail-closed ; vérifier refus d'un rôle insuffisant et d'un agent
+- [ ] 4.3 Implémenter les commandes `CreateApprovalRequest`, `RecordDecision`, `ExpireDueApprovals`, `RevokeApproval` avec idempotence et concurrence conditionnelle ; vérifier demandes/decisions dupliquées et concurrentes
+- [ ] 4.4 Implémenter l'expiration automatique (demandes en attente et approbations à échéance dépassée) et la révocation motivée ; vérifier événements uniques et refus de décision tardive
+- [ ] 4.5 Créer la migration Alembic du schéma `approval` (`approval_requests`, `approval_decisions`, `approval_history`, `commands`, `outbox_events`) et les repositories/UoW ; vérifier migrations et transactions atomiques
+- [ ] 4.6 Implémenter les événements versionnés `ApprovalRequested`, `ApprovalGranted`, `ApprovalRejected`, `ApprovalExpired`, `ApprovalRevoked` et l'audit append-only ; vérifier absence de secret, corrélation et intégrité
+- [ ] 4.7 Implémenter les requêtes de consultation/exploitation (statut, pending, échéances) et les métriques/alertes d'attente et d'expiration ; vérifier les cas de SLA dépassé
+
+## 5. Intégration SDD Engine ↔ Workflow ↔ Human Approval (M3.2)
+
+- [ ] 5.1 Implémenter l'adaptateur `ApprovalGateway` côté infrastructure (création idempotente de demande `ARTIFACT`, lecture de décision, aucune dépendance de domaine) sans modifier le contrat M2 ; vérifier requêtes/rejeu et mapping décision
+- [ ] 5.2 Implémenter le pont événementiel `Approval*` → commandes M2 existantes (`ApplyApprovalDecision`, `RevokeApproval` avec acteur `SYSTEM`), résolution de `artifact_version_id` via `GetArtifact`, gestion expiration post-approbation par `RevokeApproval` ; vérifier idempotence, absence de boucle et DLQ sur échec
+- [ ] 5.3 Brancher les consommateurs/souscriptions (`workflow` sur M1/M2/approval gates, pont SDD sur approval ARTIFACT) et la corrélation `scope_id ↔ workflow_run_id` ; vérifier qu'aucun événement n'est livré deux fois avec effet double
+- [ ] 5.4 Écrire les tests d'intégration de bout en bout avec adaptateurs/stubs déterministes : `WorkflowRequested` → workflow → scope → approbation artificielle (stub) → transition ; puis scénarios Human Approval réels avec fake identity/policy ; vérifier la séparation des statuts artefact/demande/workflow
+- [ ] 5.5 Écrire les tests de compatibilité des événements, de versionnement de schéma, de bout en bout via inbox/outbox et de reprise après crash sur les schémas combinés M1/M2/M3
+
+## 6. Documentation, sécurité et contrôles finaux
+
+- [ ] 6.1 Écrire les tests de sécurité (injection dans payloads d'événements/artefacts sans contrôle du workflow, secrets absents des logs/outbox, acteurs non autorisés pour approbation/annulation/rejeu/relance) ; vérifier refus et audit
+- [ ] 6.2 Mettre à jour la documentation si des écarts apparaissent (`event-delivery.md`, `workflow-orchestrator.md`, `human-approval.md`, ADR, open-questions, roadmap) et vérifier les liens
+- [ ] 6.3 Exécuter `uv run pytest -q`, `uv run ruff check src tests migrations`, `uv run mypy src`, `uv run lint-imports`, les migrations Alembic sur base PostgreSQL vierge et `openspec validate m3-workflow-orchestration-human-approval --strict` ; consigner les résultats
+
+## Workflow follow-up
+
+- Revue humaine du cadrage M3 et arbitrage des OQ-04, OQ-05, OQ-06, OQ-15, OQ-21 à OQ-24.
+- Après implémentation et revue des incréments M3.1/M3.2 : archiver le changement et vérifier la mise à jour des specs `event-delivery`, `workflow-orchestration`, `human-approval`.

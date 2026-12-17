@@ -2,43 +2,50 @@
 
 Modèle tactique par bounded context : agrégats (racines), entités internes, value objects, événements métier et invariants. Les identifiants sont des UUID/ULID opaques ; les dates viennent d'une horloge injectée (`Clock`).
 
-## 1. Workflow
+## 1. Workflow — Workflow Orchestrator (M3)
+
+Détails : [`workflow-orchestrator.md`](../architecture/workflow-orchestrator.md), ADR-0021.
 
 ### Agrégat racine : `WorkflowRun`
 
 | Élément | Type | Description |
 |---|---|---|
 | `id` | `WorkflowRunId` | Identifiant du workflow. |
-| `issueRef` | `IssueRef` | Dépôt + numéro d'Issue + titre snapshot. |
-| `state` | `WorkflowState` | État courant de la machine à états. |
-| `version` | `int` | Version de concurrence optimiste, incrémentée à chaque transition. |
-| `riskLevel` | `RiskLevel` | Dernière classification de risque connue. |
-| `iterationCounts` | `Map<StepName, int>` | Compteurs d'itérations (correction, reprise) bornés par politique. |
-| `budget` | `Budget` | Limites tokens/coût/durée et consommation courante. |
-| `artifactRefs` | `Map<ArtifactType, ArtifactRef>` | Références des versions courantes utilisées par le workflow. |
-| `policyVersion` | `PolicyVersionRef` | Version de politique appliquée (snapshot à la création et aux décisions). |
-| `terminalReason` | `TerminalReason?` | Motif si `FAILED` ou `CANCELLED`. |
-| `correlationId` | `CorrelationId` | Identifiant de corrélation télémétrie. |
+| `repositoryId`, `issueNumber` | `RepositoryId`, `IssueNumber` | Issue source (issue de `WorkflowRequested.v1`). |
+| `sourceIntakeId`, `sourceDeliveryId`, `requestEventId` | `IntakeId`, `DeliveryId`, `EventId` | Traçabilité d'ingestion et clé d'idempotence d'événement. |
+| `requestIdempotencyKey` | `IdempotencyKey` | Clé stable héritée de M1 (`github:issue:{repo_id}:{issue_number}`). |
+| `scopeId` | `ScopeId` | Scope SDD lié via le port applicatif SDD, immuable après création. |
+| `state` | `WorkflowState` | État courant (17 états M0). |
+| `cycle`, `previousWorkflowRunId?` | `int`, `WorkflowRunId?` | Numéro de cycle et lien vers le cycle précédent (relance). |
+| `revision` | `int` | Version de concurrence optimiste. |
+| `correlationId` | `CorrelationId` | Corrélation de bout en bout. |
+| `policyVersion`, `riskLevel?` | | Politique et risque de référence. |
+| `iterationCounts`, `limits` | `Map`, `WorkflowLimits` | Compteurs et limites (étapes, tentatives, itérations, durée). |
+| `terminalReason?` | `TerminalReason?` | Motif si `FAILED`/`CANCELLED`/`ESCALATED`. |
+| `createdAt`, `updatedAt`, `suspendedAt?`, `terminalAt?` | `Instant` | Horodatages. |
 
-**Entités internes** : `StepAttempt` (`stepName`, `attemptNumber`, `status`, `startedAt`, `finishedAt`, `failure?`).
+**Entités internes** :
+- `WorkflowStep` : `id`, `stepName`, `state` (`PENDING`, `LEASED`, `SUCCEEDED`, `FAILED`, `CANCELLED`), `attempt`, `idempotencyKey=(workflowRunId, stepName, attempt)`, `maxAttempts`, `leaseOwner?`, `leaseExpiresAt?`, `nextAttemptAt?`, `lastErrorCode?`, `startedAt?`, `finishedAt?`.
+- `StepAttempt` : `attemptNumber`, `status`, `startedAt`, `finishedAt?`, `errorType?`, `executorRef?` (historique immuable).
 
-**Value objects** : `WorkflowState`, `StepName`, `IssueRef`, `Budget` (`maxTokens`, `maxCost`, `maxDuration`, `consumed`), `TerminalReason`, `PolicyVersionRef`, `ArtifactRef`.
+**Value objects** : `WorkflowState`, `StepState`, `StepName`, `WorkflowLimits`, `CycleNumber`, `IssueRef`, `Budget`, `TerminalReason`, `ArtifactRef`, `ScopeId`, `EventId`.
 
-**Événements métier** : `WorkflowStarted`, `StepEntered`, `StepAttemptRecorded`, `AgentResultAccepted`, `WorkflowSuspended`, `WorkflowResumed`, `WorkflowEscalated`, `WorkflowCompleted`, `WorkflowFailed`, `WorkflowCancelled`.
+**Événements métier** : `WorkflowStarted`, `StepScheduled`, `StepAttemptRecorded`, `WorkflowSuspended`, `WorkflowResumed`, `WorkflowEscalated`, `WorkflowCompleted`, `WorkflowFailed`, `WorkflowCancelled`.
 
 **Invariants** :
-- **INV-WF-1** : seules les transitions déclarées dans la machine à états sont autorisées.
-- **INV-WF-2** : un état terminal (`COMPLETED`, `FAILED`, `CANCELLED`) n'accepte aucune transition.
-- **INV-WF-3** : `version` est strictement croissante ; toute mise à jour concurrente conflictuelle est rejetée.
-- **INV-WF-4** : un workflow dans un état `AWAITING_*` ou `ESCALATED` n'a aucune tentative active.
-- **INV-WF-5** : `budget.consumed` ne dépasse jamais les limites sans transition vers `ESCALATED` ou `FAILED`/`CANCELLED` selon politique.
-- **INV-WF-6** : une étape ne dépasse pas son nombre maximal de tentatives ou d'itérations.
-- **INV-WF-7** : toute transition produit exactement un événement métier et une entrée de la ligne du temps.
+- **INV-WF-1** : seules les transitions déclarées dans la machine à états M0 sont autorisées ; gardes explicites (état, événement, artefact/approbation, compteurs, limites).
+- **INV-WF-2** : un état terminal (`COMPLETED`, `FAILED`, `CANCELLED`) n'accepte aucune transition ; la relance crée un nouveau `WorkflowRun` de cycle supérieur lié.
+- **INV-WF-3** : `revision` est strictement croissante ; toute mise à jour concurrente conflictuelle est rejetée/sérialisée.
+- **INV-WF-4** : un workflow `AWAITING_*` ou `ESCALATED` n'a aucune étape avec lease actif.
+- **INV-WF-5** : au plus un `WorkflowRun` actif par `(repositoryId, issueNumber)` (contrainte partielle PostgreSQL) ; un `scopeId` n'est lié qu'à un cycle actif.
+- **INV-WF-6** : une étape ne dépasse pas `maxAttempts` ; au plus un lease actif par étape ; la clé `(workflowRunId, stepName, attempt)` est unique.
+- **INV-WF-7** : toute transition produit exactement un événement versionné dans l'outbox et une entrée d'audit, dans la même transaction.
+- **INV-WF-8** : un agent ou un LLM ne peut jamais muter l'état ; les événements SDD/approbation n'agissent que par la table de déclencheurs et les gardes.
+- **INV-WF-9** : aucune étape ne peut être marquée `SUCCEEDED` sans résultat normalisé d'un `StepExecutorPort` et sans vérification du lease.
 
-### Autres agrégats
+### Commande et idempotence
 
-- `WorkflowCommand` (racine d'idempotence) : `idempotencyKey`, `commandType`, `payloadHash`, `status`, `result`, `expiresAt`. Invariant : une clé unique produit un seul résultat.
-- `WorkflowSchedule` (facultatif) : bail de traitement d'une étape (`runId`, `stepName`, `leaseOwner`, `leaseExpiresAt`, `attempt`). Invariant : au plus un bail actif par workflow.
+`WorkflowCommand` : `idempotencyKey` unique, `commandType`, `actor`, `payloadHash`, `result`, `createdAt`. Commandes : `CancelWorkflow`, `RerunWorkflow`, reprise/abandon d'escalade ; `RerunWorkflow` réservée aux humains mainteneur/opérateur.
 
 ## 2. Agent Execution
 
@@ -126,33 +133,42 @@ Conception détaillée : [`sdd-engine.md`](../architecture/sdd-engine.md) et [`s
 
 `Canonicalizer` (`SPEC-CANON-JSON v1`), `ContentHashCalculator`, `LifecyclePolicy`, `ValidationEngine` (structure, dépendances, métier), `SemanticAnalysisPort` (consultatif), `TraceabilityService` (extraction, couverture, cycles), `ObsolescencePolicy`, `ProducerAuthorizationPolicy`.
 
-## 4. Human Approval
+## 4. Human Approval (M3)
+
+Détails : [`human-approval.md`](../architecture/human-approval.md), ADR-0022.
 
 ### Agrégat racine : `ApprovalRequest`
 
 | Élément | Type | Description |
 |---|---|---|
-| `id` | `ApprovalId` | Identifiant de la demande. |
-| `workflowRunId` | `WorkflowRunId` | Workflow concerné. |
-| `artifactRef` | `ArtifactRef` | Version et hash exacts soumis à décision. |
-| `policyRuleId`, `policyVersion` | | Règle ayant exigé la porte. |
-| `riskSummary` | `RiskSummary` | Résumé des risques et éléments de contexte. |
-| `gate` | `GateRef` | Porte concernée (`SPEC`, `PLAN`, `PR`, `WAIVER`, `ESCALATION`). |
+| `id` | `ApprovalRequestId` | Identifiant de la demande. |
+| `target` | `ApprovalTarget` | `ARTIFACT` (`ArtifactRef` exact + `schemaVersion` + `scopeId`) ou `WORKFLOW_GATE` (`workflowRunId`, `gateKey`, `contextHash`, `scopeId?`). |
 | `status` | `ApprovalStatus` | `PENDING`, `APPROVED`, `REJECTED`, `EXPIRED`, `REVOKED`. |
-| `expiresAt` | `Instant` | Échéance de la demande. |
-| `decision` | `ApprovalDecision?` | Décision finale unique. |
+| `requestedBy` | `Actor` | Demandeur (agent/orchestrateur humain). |
+| `policyKey`, `policyVersion` | | Politique versionnée appliquée à la demande. |
+| `createdAt`, `expiresAt`, `validUntil?` | `Instant` | Échéance de décision et durée de validité éventuelle. |
+| `decision?` | `ApprovalDecision?` | Décision finale unique. |
+| `revision` | `int` | Concurrence optimiste. |
+| `idempotencyKey`, `correlationId`, `causationId?` | | Idempotence et corrélation. |
 
-**Value objects** : `ArtifactRef`, `ApproverId`, `ApprovalDecision` (`outcome`, `approverId`, `decidedAt`, `rationale?`, `artifactHash`), `RiskSummary`, `GateRef`, `ApprovalStatus`.
+**Entités internes** : `ApprovalDecision` (`approver: ApproverPrincipal`, `outcome` `APPROVED`/`REJECTED`, `decidedAt`, `rationale?`, `targetHash`), `ApprovalHistoryEntry` (append-only : requested, decided, expired, revoked).
+
+**Value objects** : `ApprovalTarget`, `ArtifactApprovalTarget`, `WorkflowGateTarget`, `ApprovalStatus`, `ApprovalDecisionOutcome`, `ApproverPrincipal`, `PolicyRef`, `ApprovalRequestId`.
 
 **Événements métier** : `ApprovalRequested`, `ApprovalGranted`, `ApprovalRejected`, `ApprovalExpired`, `ApprovalRevoked`.
 
 **Invariants** :
-- **INV-HA-1** : une demande ne reçoit qu'une seule décision finale.
-- **INV-HA-2** : un agent ne peut jamais être approbateur ; seul un humain authentifié et autorisé peut décider.
-- **INV-HA-3** : une décision est valide uniquement pour le `contentHash` référencé par la demande.
-- **INV-HA-4** : une demande expirée ou révoquée ne peut plus être approuvée.
-- **INV-HA-5** : l'auto-approbation est interdite lorsque la politique l'exige (`four-eyes`).
-- **INV-HA-6** : une approbation n'est consommée qu'une fois par l'orchestrateur.
+- **INV-HA-1** : une demande ne reçoit qu'une seule décision finale ; toute décision sur un état non `PENDING` est rejetée (sauf idempotence exacte).
+- **INV-HA-2** : un agent ne peut jamais être approbateur ; seul un humain identifié par le port d'identité et autorisé par la politique peut décider ou révoquer.
+- **INV-HA-3** : une décision est valide uniquement pour la cible exacte (hash/version/schema ou contexte de gate) référencée par la demande.
+- **INV-HA-4** : une demande expirée ou révoquée ne peut plus être approuvée ; l'expiration d'une approbation la rend non valide en aval.
+- **INV-HA-5** : l'auto-approbation est interdite lorsque la politique exige `four-eyes`.
+- **INV-HA-6** : une demande d'approbation d'artefact est consommée de façon idempotente via le pont SDD ; Human Approval ne modifie jamais un artefact ni un workflow.
+- **INV-HA-7** : aucun secret, mot de passe ou jeton d'authentification n'est stocké.
+
+### Ports et intégration
+
+`IdentityProviderPort`, `ApprovalPolicyEvaluator`, `ApprovalApplicationService` ; adaptateur `ApprovalGateway` (côté infrastructure) et pont événementiel `specification.approval_bridge` ; aucune dépendance de domaine avec `specification` ou `workflow`.
 
 ## 5. Code Repository
 
@@ -213,6 +229,26 @@ Conception détaillée : [`sdd-engine.md`](../architecture/sdd-engine.md) et [`s
 
 - `Policy` (racine versionnée) : règles d'outils par agent, seuils de risque, portes d'approbation, portes qualité, classification des données, destinations réseau. Invariants : **INV-GOV-1** une politique publiée est immuable et versionnée ; **INV-GOV-2** toute `PolicyDecision` référence la version de politique utilisée et les entrées évaluées.
 - `AuditEntry` (append-only) : `sequence`, `occurredAt`, `actor` (humain ou agent + invocation), `action`, `subject`, `outcome`, `previousHash`, `entryHash`. Invariants : **INV-GOV-3** chaîne de hachage vérifiable ; **INV-GOV-4** aucune mise à jour ni suppression.
+
+## 9. Event Delivery (support, M3)
+
+Détails : [`event-delivery.md`](../architecture/event-delivery.md), ADR-0020.
+
+### Agrégat racine : `InboxMessage`
+
+`id`, `consumerName`, `sourceModule`, `sourceEventId`, `eventType`, `schemaVersion`, `payload`, `payloadHash`, `occurredAt`, `receivedAt`, `status` (`PENDING`, `PROCESSING`, `PROCESSED`, `DEAD_LETTERED`), `attempts`, `maxAttempts`, `nextAttemptAt`, `leaseOwner?`, `leaseExpiresAt?`, `lastErrorCode?`, `processedAt?`.
+
+**Value objects** : `EventEnvelope` (`envelopeVersion`, `sourceModule`, `eventId`, `eventType`, `schemaVersion`, `occurredAt`, `aggregateType`, `aggregateId`, `idempotencyKey`, `correlationId`, `causationId?`, `payload`), `LeaseOwner`, `RetryPolicy`, `FailureClass` (`TRANSIENT`/`PERMANENT`).
+
+**Événements/faits** : `EventReceived`, `EventLeaseClaimed`, `EventProcessed`, `EventRetryScheduled`, `EventDeadLettered`, `EventReplayed`.
+
+**Invariants** :
+- **INV-ED-1** : unicité `(consumerName, sourceModule, sourceEventId)` ; un doublon de handoff est ignoré sans effet.
+- **INV-ED-2** : un message n'est marqué `PROCESSED` que dans la transaction des effets métier et si le worker détient encore le lease.
+- **INV-ED-3** : au plus un lease actif par message ; un lease expiré est repris de façon idempotente.
+- **INV-ED-4** : un événement invalide ou incompatible n'a aucun effet métier et finit en `DEAD_LETTERED`.
+- **INV-ED-5** : le relais ne lit que les outbox productrices (`sdd_events` n'est jamais une source de livraison) et ne modifie pas les payloads.
+- **INV-ED-6** : toute décision de rejeu DLQ est autorisée et auditée.
 
 ## Vue transversale
 

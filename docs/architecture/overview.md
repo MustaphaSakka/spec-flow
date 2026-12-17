@@ -22,10 +22,10 @@ flowchart TB
     end
 
     subgraph App["Couche application — modules hexagonaux"]
-        WF["workflow\nmachine à états, cas d'usage,\nports sortants"]
+        WF["workflow — Workflow Orchestrator (M3)\nmachine à états, étapes/leases,\nintake, ports sortants"]
         AE["agent_execution\nruntime d'agents, politiques d'outils"]
         SPEC["specification — Production SDD Engine (M2)\ncatalogue, versions, validation, traçabilité"]
-        HA["human_approval\ndemandes, décisions, révocation"]
+        HA["human_approval (M3)\ndemandes, décisions, expiration, révocation"]
         CR["code_repository\nespaces de travail, branches, PR"]
         GI["github_integration (M1)\nwebhooks signés, activation,\nintake, outbox WorkflowRequested"]
         QR["quality_review\nevidence, revue, portes qualité"]
@@ -88,8 +88,10 @@ flowchart TB
 ```
 src/specflow/
   shared/                 # shared kernel minimal : IDs, Clock, enums, erreurs communes
-  workflow/
-    domain/               # WorkflowRun, WorkflowState, transitions, événements
+  event_delivery/           # M3 : relais outbox, inbox, leases, retry, DLQ, recovery, reconciliation
+    domain/ application/ adapters/
+  workflow/                 # M3 : WorkflowRun, WorkflowStep, transitions, leases, StepExecutorPort
+    domain/ application/ adapters/
     application/          # command handlers, ports sortants (AgentInvoker, ArtifactStore, ...)
     adapters/             # repositories PostgreSQL, handlers d'événements
   agent_execution/
@@ -122,6 +124,8 @@ Règles de dépendance vérifiées par des tests d'architecture :
 - PostgreSQL : un schéma par module ; aucune requête inter-schémas hors vues contractuelles publiées.
 
 > **M2 — Production SDD Engine** : le module `specification` est détaillé dans [`sdd-engine.md`](sdd-engine.md) et le catalogue d'artefacts dans [`sdd-artifacts.md`](../specifications/sdd-artifacts.md).
+>
+> **M3 — Orchestration & Human Approval** : voir [`event-delivery.md`](event-delivery.md), [`workflow-orchestrator.md`](workflow-orchestrator.md) et [`human-approval.md`](human-approval.md).
 
 ## 4. Ports et adaptateurs
 

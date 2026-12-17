@@ -25,6 +25,10 @@ Chaque décision structurante est consignée dans un ADR : **contexte**, **déci
 | [ADR-0017](0017-validation-deterministe-analyse-llm-consultative.md) | Validation déterministe première, analyse sémantique LLM consultative | Accepté | M2, validation |
 | [ADR-0018](0018-tracabilite-graphe-type-references-externes.md) | Graphe de traçabilité typé et références externes | Accepté | M2, traçabilité |
 | [ADR-0019](0019-contrats-agents-frontieres-sdd.md) | Contrats applicatifs des agents et frontières SDD / Human Approval / Workflow | Accepté | M2, agents, gouvernance |
+| [ADR-0020](0020-event-delivery-at-least-once-inbox-leases.md) | Consommation fiable des outbox : at-least-once, inbox transactionnelle, leases et DLQ | Accepté (M3) | M3, événements, fiabilité |
+| [ADR-0021](0021-workflow-orchestrator-deterministe.md) | Workflow Orchestrator déterministe et durable | Accepté (M3) | M3, orchestration |
+| [ADR-0022](0022-human-approval-bounded-context.md) | Human Approval : bounded context autonome et intégration sans couplage | Accepté (M3) | M3, approbation, gouvernance |
+| [ADR-0023](0023-decoupage-m3-increments.md) | Découpage de M3 en deux incréments livrables (M3.1 / M3.2) | Accepté (M3) | M3, delivery |
 
 ## Conventions
 
