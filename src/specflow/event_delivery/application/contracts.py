@@ -26,6 +26,10 @@ class PermanentMessageError(EventDeliveryError):
     """Erreur définitive : le message doit être isolé en Dead Letter Queue."""
 
 
+class ReplayConflictError(EventDeliveryError):
+    """Clé d'idempotence de rejeu réutilisée pour une autre DLQ ou un autre acteur."""
+
+
 @dataclass(frozen=True, slots=True)
 class EventEnvelope:
     envelope_version: str

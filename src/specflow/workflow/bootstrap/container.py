@@ -1,12 +1,18 @@
 from __future__ import annotations
 
 import random
+import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
 from sqlalchemy import Connection, Engine, create_engine
 
-from ...event_delivery.adapters.observability import InMemoryMetricsCollector, JsonDeliveryLogger
+from ...event_delivery.adapters.observability import (
+    InMemoryMetricsCollector,
+    JsonDeliveryLogger,
+    OpenTelemetryTracer,
+)
 from ...event_delivery.adapters.outbox_sources import (
     m1_source_factory,
     m1_stats_provider,
@@ -28,6 +34,7 @@ from ...event_delivery.application.maintenance import EventDeliveryMaintenanceSe
 from ...event_delivery.application.relay import OutboxRelay
 from ...shared.clock import Clock, SystemClock
 from ...shared.ids import IdGenerator, Uuid4Generator
+from ...shared.tracing import TechnicalTracer
 from ...specification.adapters.outbound.approvals.fake_gateway import InMemoryApprovalGateway
 from ...specification.adapters.outbound.content.filesystem_store import FileSystemContentStore
 from ...specification.adapters.outbound.persistence.uow import SqlAlchemySpecificationUnitOfWorkFactory
@@ -44,6 +51,7 @@ from ..application.orchestrator import (
 from ..application.ports import GatePolicy, SddPort, StepExecutorPort
 from ..application.step_service import WorkflowStepService, WorkflowStepServiceConfig
 from .config import WorkflowSettings
+from .maintenance import MaintenanceConfig, MaintenanceRunner
 
 WORKFLOW_CONSUMER_NAME = "workflow"
 
@@ -55,9 +63,17 @@ class WorkflowRuntime:
     relay: OutboxRelay
     inbox_worker: InboxWorker
     maintenance: EventDeliveryMaintenanceService
+    maintenance_runner: MaintenanceRunner
     subscriptions: StaticSubscriptionRegistry
     logger: JsonDeliveryLogger
     metrics: InMemoryMetricsCollector
+    tracer: TechnicalTracer
+
+    def start_maintenance(self) -> None:
+        self.maintenance_runner.start()
+
+    def stop_maintenance(self, *, timeout_seconds: float = 5.0) -> None:
+        self.maintenance_runner.stop(timeout_seconds=timeout_seconds)
 
 
 def build_engine(database_url: str) -> Engine:
@@ -103,11 +119,16 @@ def build_workflow_runtime(
     worker_rng: random.Random | None = None,
     maintenance_rng: random.Random | None = None,
     inbox_retry_policy: RetryPolicy | None = None,
+    tracer: TechnicalTracer | None = None,
+    maintenance_config: MaintenanceConfig | None = None,
+    auto_start_maintenance: bool = True,
+    maintenance_monotonic: Callable[[], float] | None = None,
 ) -> WorkflowRuntime:
     runtime_clock = clock if clock is not None else SystemClock()
     runtime_ids = id_generator if id_generator is not None else Uuid4Generator()
     logger = delivery_logger if delivery_logger is not None else JsonDeliveryLogger()
     collector = metrics if metrics is not None else InMemoryMetricsCollector()
+    runtime_tracer = tracer if tracer is not None else OpenTelemetryTracer()
 
     def inbox_factory(connection: Connection) -> SqlAlchemyInboxParticipant:
         return SqlAlchemyInboxParticipant(connection)
@@ -123,6 +144,7 @@ def build_workflow_runtime(
         metrics=collector,
         config=workflow_config or WorkflowConfig(),
         gate_policy=gate_policy or DefaultGatePolicy(),
+        tracer=runtime_tracer,
     )
     step_service = WorkflowStepService(
         uow_factory=workflow_uow_factory,
@@ -133,6 +155,7 @@ def build_workflow_runtime(
         metrics=collector,
         config=step_config or WorkflowStepServiceConfig(),
         worker_id=worker_id,
+        tracer=runtime_tracer,
     )
 
     subscriptions = StaticSubscriptionRegistry()
@@ -147,6 +170,7 @@ def build_workflow_runtime(
         logger=logger,
         metrics=collector,
         rng=relay_rng,
+        tracer=runtime_tracer,
     )
     inbox_worker = InboxWorker(
         store=SqlAlchemyInboxWorkerStore(engine),
@@ -160,6 +184,7 @@ def build_workflow_runtime(
         heartbeat_interval_seconds=inbox_heartbeat_interval_seconds,
         retry_policy=inbox_retry_policy,
         rng=worker_rng,
+        tracer=runtime_tracer,
     )
     maintenance = EventDeliveryMaintenanceService(
         store=SqlAlchemyEventDeliveryMaintenanceStore(engine),
@@ -169,16 +194,32 @@ def build_workflow_runtime(
         retry_policy=inbox_retry_policy,
         rng=maintenance_rng,
     )
-    return WorkflowRuntime(
+    maintenance_runner = MaintenanceRunner(
+        relay=relay,
+        inbox_worker=inbox_worker,
+        step_service=step_service,
+        maintenance=maintenance,
+        clock=runtime_clock,
+        logger=logger,
+        metrics=collector,
+        config=maintenance_config,
+        monotonic=maintenance_monotonic if maintenance_monotonic is not None else time.monotonic,
+    )
+    runtime = WorkflowRuntime(
         orchestrator=orchestrator,
         step_service=step_service,
         relay=relay,
         inbox_worker=inbox_worker,
         maintenance=maintenance,
+        maintenance_runner=maintenance_runner,
         subscriptions=subscriptions,
         logger=logger,
         metrics=collector,
+        tracer=runtime_tracer,
     )
+    if auto_start_maintenance:
+        maintenance_runner.start()
+    return runtime
 
 
 def build_runtime_from_settings(settings: WorkflowSettings) -> WorkflowRuntime:
@@ -195,4 +236,12 @@ def build_runtime_from_settings(settings: WorkflowSettings) -> WorkflowRuntime:
         step_config=WorkflowStepServiceConfig(lease_ttl_seconds=settings.step_lease_ttl_seconds),
         inbox_max_attempts=settings.inbox_max_attempts,
         inbox_lease_ttl_seconds=settings.inbox_lease_ttl_seconds,
+        maintenance_config=MaintenanceConfig(
+            cycle_interval_seconds=settings.maintenance_cycle_interval_seconds,
+            recovery_interval_seconds=settings.maintenance_recovery_interval_seconds,
+            reconciliation_interval_seconds=settings.maintenance_reconciliation_interval_seconds,
+            max_messages_per_cycle=settings.maintenance_max_messages_per_cycle,
+            max_steps_per_cycle=settings.maintenance_max_steps_per_cycle,
+        ),
+        auto_start_maintenance=settings.maintenance_auto_start,
     )

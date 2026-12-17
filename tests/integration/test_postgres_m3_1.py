@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import threading
 import time
 from collections.abc import Iterator
@@ -18,6 +19,7 @@ from sqlalchemy import Engine, create_engine, func, insert, inspect, select, tex
 from sqlalchemy.exc import IntegrityError
 from testcontainers.community.postgres import PostgresContainer
 
+from observability_support import RecordingTracer
 from specflow.event_delivery.adapters.observability import InMemoryMetricsCollector
 from specflow.event_delivery.adapters.outbox_sources import (
     M1_OUTBOX,
@@ -38,12 +40,17 @@ from specflow.event_delivery.adapters.persistence.tables import (
     relay_attempts,
     replay_commands,
 )
+from specflow.event_delivery.adapters.subscriptions import StaticSubscriptionRegistry
 from specflow.event_delivery.application.contracts import (
     ENVELOPE_VERSION,
     LeaseLostError,
+    ReplayConflictError,
+    RetryPolicy,
+    Subscription,
     TransientMessageError,
 )
 from specflow.event_delivery.application.inbox_worker import InboxWorker
+from specflow.event_delivery.application.relay import OutboxRelay
 from specflow.shared.ids import Uuid4Generator
 from specflow.specification.adapters.outbound.approvals.fake_gateway import InMemoryApprovalGateway
 from specflow.specification.adapters.outbound.content.filesystem_store import FileSystemContentStore
@@ -94,6 +101,7 @@ from specflow.workflow.application.step_service import (
     WorkflowStepServiceConfig,
 )
 from specflow.workflow.bootstrap.container import WorkflowRuntime, build_workflow_runtime
+from specflow.workflow.bootstrap.maintenance import MaintenanceConfig
 from specflow.workflow.domain.errors import InvalidTransitionError
 from specflow.workflow.domain.value_objects import (
     WorkflowRunId,
@@ -105,6 +113,7 @@ from specification_support import (
     caller_model,
     functional_content,
     plan_content,
+    prd_content,
     requirement,
     system_caller,
 )
@@ -195,6 +204,10 @@ def _make_harness(
     inbox_heartbeat_interval_seconds: float = 10.0,
     sdd_port: Any = None,
     metrics: InMemoryMetricsCollector | None = None,
+    tracer: Any = None,
+    maintenance_config: MaintenanceConfig | None = None,
+    auto_start_maintenance: bool = False,
+    maintenance_monotonic: Any = None,
 ) -> Harness:
     active_clock = clock if clock is not None else MutableClock()
     gateway = InMemoryApprovalGateway()
@@ -223,6 +236,10 @@ def _make_harness(
         inbox_lease_ttl_seconds=inbox_lease_ttl_seconds,
         inbox_heartbeat_interval_seconds=inbox_heartbeat_interval_seconds,
         metrics=collector,
+        tracer=tracer,
+        maintenance_config=maintenance_config,
+        auto_start_maintenance=auto_start_maintenance,
+        maintenance_monotonic=maintenance_monotonic,
     )
     return Harness(db_engine, spec, gateway, active_clock, runtime, collector)
 
@@ -831,6 +848,15 @@ def test_retries_exhaustion_to_dead_letter_and_idempotent_audited_replay(db_engi
             idempotency_key="replay-1",
             now=clock.now(),
         )
+    with db_engine.connect() as connection:
+        rejected_actions = (
+            connection.execute(
+                select(eventing_audit_log.c.action).where(eventing_audit_log.c.action == "dead_letter_replay_rejected")
+            )
+            .scalars()
+            .all()
+        )
+    assert rejected_actions == ["dead_letter_replay_rejected"]
     replayed = harness.runtime.maintenance.replay_dead_letter(
         dead_letter_id=UUID(str(letter)),
         actor_id="operator-1",
@@ -842,7 +868,7 @@ def test_retries_exhaustion_to_dead_letter_and_idempotent_audited_replay(db_engi
     assert _scalar(db_engine, select(inbox_messages.c.status).where(inbox_messages.c.id == message_id)) == "PENDING"
     assert _scalar(db_engine, select(dead_letters.c.replayed_at)) is not None
     assert _scalar(db_engine, select(dead_letters.c.replay_count)) == 1
-    assert _count(db_engine, eventing_audit_log) == 1
+    assert _count(db_engine, eventing_audit_log) == 2
     assert _count(db_engine, replay_commands) == 1
 
     replay2 = harness.runtime.maintenance.replay_dead_letter(
@@ -853,7 +879,45 @@ def test_retries_exhaustion_to_dead_letter_and_idempotent_audited_replay(db_engi
         now=clock.now() + timedelta(seconds=5),
     )
     assert replay2.replayed is True and replay2.already_replayed is False
-    assert _count(db_engine, eventing_audit_log) == 1
+    assert _count(db_engine, eventing_audit_log) == 2
+    assert _count(db_engine, replay_commands) == 1
+
+    other_letter = uuid4()
+    with db_engine.begin() as connection:
+        connection.execute(
+            insert(dead_letters).values(
+                id=other_letter,
+                inbox_message_id=uuid4(),
+                consumer_name="workflow",
+                source_module="github_integration",
+                source_event_id=uuid4(),
+                event_type="UnknownEvent",
+                schema_version="1",
+                payload={},
+                failure_code="PERMANENT_ERROR",
+                failure_message="other",
+                attempts=1,
+                failed_at=clock.now(),
+                replay_count=0,
+            )
+        )
+    with pytest.raises(ReplayConflictError):
+        harness.runtime.maintenance.replay_dead_letter(
+            dead_letter_id=other_letter,
+            actor_id="operator-1",
+            actor_roles=["operator"],
+            idempotency_key="replay-1",
+            now=clock.now(),
+        )
+    with pytest.raises(ReplayConflictError):
+        harness.runtime.maintenance.replay_dead_letter(
+            dead_letter_id=UUID(str(letter)),
+            actor_id="operator-2",
+            actor_roles=["operator"],
+            idempotency_key="replay-1",
+            now=clock.now(),
+        )
+    assert _count(db_engine, eventing_audit_log) == 2
     assert _count(db_engine, replay_commands) == 1
 
 
@@ -983,6 +1047,7 @@ def test_workflow_transitions_driven_by_real_m2_events_and_artifact_scope_cache(
         clock=clock,
         id_generator=Uuid4Generator(),
         worker_id="worker-cache",
+        auto_start_maintenance=False,
     )
     harness = Harness(db_engine, spec, gateway, clock, runtime, runtime.metrics)
     workflow_id = _create_workflow(harness)
@@ -1374,7 +1439,7 @@ def test_commands_cancel_rerun_resume_abandon_authorization_and_idempotency(db_e
     assert view2.state == "FAILED"
     assert view2.terminal_reason == "manual abandon"
     assert "WorkflowFailed" in _workflow_events(db_engine, issue2_workflow)
-    # SYSTEM caller is authorized too.
+    # SYSTEM actors are not authorized for human orchestration commands in M3.1.
     workflow_sys = _create_workflow(
         harness,
         repository_id=101,
@@ -1383,15 +1448,41 @@ def test_commands_cancel_rerun_resume_abandon_authorization_and_idempotency(db_e
         correlation_id="corr-issue-12",
     )
     system_caller_model = CallerModel(kind="SYSTEM", role="system", actor_id="sys-1")
-    sys_cancelled = orchestrator.cancel_workflow(
-        CancelWorkflowCommand(
-            workflow_id=workflow_sys,
-            reason="system stop",
-            caller=system_caller_model,
-            idempotency_key="cancel-sys",
+    with pytest.raises(UnauthorizedWorkflowActorError):
+        orchestrator.cancel_workflow(
+            CancelWorkflowCommand(
+                workflow_id=workflow_sys,
+                reason="system stop",
+                caller=system_caller_model,
+                idempotency_key="cancel-sys",
+            )
         )
-    )
-    assert sys_cancelled.state == "CANCELLED"
+    with pytest.raises(UnauthorizedWorkflowActorError):
+        orchestrator.rerun_workflow(
+            RerunWorkflowCommand(
+                previous_workflow_id=issue2_workflow,
+                caller=system_caller_model,
+                idempotency_key="rerun-sys",
+            )
+        )
+    with pytest.raises(UnauthorizedWorkflowActorError):
+        orchestrator.resume_escalation(
+            ResumeEscalationCommand(
+                workflow_id=workflow_sys,
+                target_state="PLANNING",
+                caller=system_caller_model,
+                idempotency_key="resume-sys",
+            )
+        )
+    with pytest.raises(UnauthorizedWorkflowActorError):
+        orchestrator.abandon_workflow(
+            AbandonWorkflowCommand(
+                workflow_id=workflow_sys,
+                reason="system abandon",
+                caller=system_caller_model,
+                idempotency_key="abandon-sys",
+            )
+        )
     _ = clock
 
 
@@ -1809,43 +1900,517 @@ def test_max_duration_limit_escalates_workflow_and_cancels_active_step(db_engine
     assert view2.steps[0].state == "CANCELLED"
 
 
-def test_creating_pr_step_success_completes_workflow(db_engine: Engine, tmp_path: Path) -> None:
+def test_step_success_awaits_external_event_without_fake_completion_or_blocked_alert(
+    db_engine: Engine, tmp_path: Path
+) -> None:
     class _SuccessExecutor:
         def execute(self, request: StepExecutionRequest) -> StepExecutionResult:
-            return StepExecutionResult(outcome=StepExecutorOutcome.SUCCEEDED, executor_ref="pr-created")
+            return StepExecutionResult(outcome=StepExecutorOutcome.SUCCEEDED, executor_ref="step-ok")
 
     clock = MutableClock()
-    harness = _make_harness(db_engine, tmp_path, clock=clock, executor=_SuccessExecutor())
+    tracer = RecordingTracer()
+    harness = _make_harness(
+        db_engine,
+        tmp_path,
+        clock=clock,
+        executor=_SuccessExecutor(),
+        tracer=tracer,
+    )
     workflow_id = _create_workflow(harness)
-    now = clock.now()
-    inbox_factory = lambda connection: SqlAlchemyInboxParticipant(connection)  # noqa: E731
-    factory = SqlAlchemyWorkflowUnitOfWorkFactory(db_engine, inbox_factory)
+    scope_id = harness.runtime.orchestrator.get_workflow(workflow_id).scope_id
+    assert harness.runtime.step_service.run_once() is True
+    view = harness.runtime.orchestrator.get_workflow(workflow_id)
+    assert view.state == "ANALYZING"
+    assert view.steps[0].step_name == "analyze"
+    assert view.steps[0].state == "SUCCEEDED"
+    assert "WorkflowCompleted" not in _workflow_events(db_engine, workflow_id)
+    assert harness.runtime.step_service.reconcile_blocked_workflows(now=clock.now()) == []
+
+    step_spans = tracer.spans("workflow.step.execute")
+    assert len(step_spans) == 1
+    assert step_spans[0].attributes["step_name"] == "analyze"
+    assert step_spans[0].attributes["lease_epoch"] == 1
+    assert step_spans[0].attributes["workflow_run_id"] == str(workflow_id)
+    assert step_spans[0].attributes["correlation_id"] == "corr-wf-1"
+    assert step_spans[0].attributes["outcome"] == "SUCCEEDED"
+    transition_spans = tracer.spans("workflow.transition")
+    assert any(
+        span.attributes.get("from_state") == "RECEIVED" and span.attributes.get("to_state") == "ANALYZING"
+        for span in transition_spans
+    )
+    assert all(span.attributes.get("workflow_run_id") == str(workflow_id) for span in transition_spans)
+    relay_spans = tracer.spans("event.relay")
+    assert any(
+        span.attributes.get("correlation_id") == "corr-wf-1" and span.attributes.get("outcome") == "published"
+        for span in relay_spans
+    )
+    claim_spans = tracer.spans("event.inbox.claim")
+    assert any(span.attributes.get("lease_epoch") == 1 for span in claim_spans)
+    consume_spans = tracer.spans("event.consume")
+    assert any(
+        span.attributes.get("lease_epoch") == 1
+        and span.attributes.get("correlation_id") == "corr-wf-1"
+        and span.attributes.get("outcome") == "processed"
+        for span in consume_spans
+    )
+
+    # The state remains driven by the next external M2 event, not by an invented agent result.
+    _advance_functional_await_approval(harness, scope_id, key="func-after-step")
+    progressed = harness.runtime.orchestrator.get_workflow(workflow_id)
+    assert progressed.state == "AWAITING_SPEC_APPROVAL"
+    assert harness.runtime.step_service.reconcile_blocked_workflows(now=clock.now()) == []
+
+
+def test_runtime_maintenance_runner_runs_at_startup_periodically_and_stops_cleanly(
+    db_engine: Engine, tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    class _SuccessExecutor:
+        def execute(self, request: StepExecutionRequest) -> StepExecutionResult:
+            return StepExecutionResult(outcome=StepExecutorOutcome.SUCCEEDED, executor_ref="maint-ok")
+
+    config = MaintenanceConfig(
+        cycle_interval_seconds=0.05,
+        recovery_interval_seconds=0.1,
+        reconciliation_interval_seconds=0.1,
+        max_messages_per_cycle=10,
+        max_steps_per_cycle=10,
+    )
+    caplog.set_level(logging.INFO, logger="specflow.event_delivery")
+    harness = _make_harness(
+        db_engine,
+        tmp_path,
+        executor=_SuccessExecutor(),
+        maintenance_config=config,
+        auto_start_maintenance=True,
+    )
+    try:
+        assert harness.runtime.maintenance_runner.is_running is True
+        _seed_workflow_outbox(
+            db_engine,
+            harness.clock.now(),
+            repository_id=101,
+            issue_number=30,
+            idempotency_key="wf-maintenance",
+            correlation_id="corr-maint",
+        )
+        deadline = time.monotonic() + 5.0
+        while time.monotonic() < deadline:
+            if (
+                _count(db_engine, workflow_runs_table) == 1
+                and _scalar(db_engine, select(workflow_steps.c.state)) == "SUCCEEDED"
+                and harness.metrics.snapshot()["counters"].get("maintenance_cycles_total", 0) >= 2
+            ):
+                break
+            time.sleep(0.02)
+        assert _count(db_engine, workflow_runs_table) == 1
+        assert _scalar(db_engine, select(inbox_messages.c.status)) == "PROCESSED"
+        assert _scalar(db_engine, select(workflow_steps.c.state)) == "SUCCEEDED"
+        metrics_snapshot = harness.metrics.snapshot()
+        assert metrics_snapshot["counters"]["maintenance_runner_started_total"] == 1
+        assert metrics_snapshot["counters"].get("maintenance_cycles_total", 0) >= 2
+    finally:
+        harness.runtime.stop_maintenance()
+    assert harness.runtime.maintenance_runner.is_running is False
+    assert harness.metrics.snapshot()["counters"]["maintenance_runner_stopped_total"] == 1
+    assert "maintenance_runner_started" in caplog.text
+    assert "maintenance_cycle_completed" in caplog.text
+
+
+def test_concurrent_step_recovery_and_finalization_are_serialized_without_deadlock(
+    db_engine: Engine, tmp_path: Path
+) -> None:
+    class _SuccessExecutor:
+        def execute(self, request: StepExecutionRequest) -> StepExecutionResult:
+            return StepExecutionResult(outcome=StepExecutorOutcome.SUCCEEDED, executor_ref="old-ok")
+
+    for index in range(3):
+        clock = MutableClock()
+        harness = _make_harness(db_engine, tmp_path, clock=clock, executor=_SuccessExecutor())
+        workflow_id = _create_workflow(
+            harness,
+            issue_number=40 + index,
+            idempotency_key=f"wf-race-{index}",
+            correlation_id=f"corr-race-{index}",
+        )
+        view = harness.runtime.orchestrator.get_workflow(workflow_id)
+        step_id = view.steps[0].id
+        inbox_factory = lambda connection: SqlAlchemyInboxParticipant(connection)  # noqa: E731
+        uow_factory = SqlAlchemyWorkflowUnitOfWorkFactory(db_engine, inbox_factory)
+        claim_time = clock.now()
+        uow = uow_factory.create()
+        uow.begin()
+        try:
+            claim = uow.find_claimable_step(claim_time)
+            assert claim is not None
+            run = uow.get_workflow(WorkflowRunId(claim[0]).value, for_update=True)
+            assert run is not None
+            assert uow.lock_step(step_id, skip_locked=True)
+            step = run.claim_step(WorkflowStepId(step_id), "old-worker", claim_time, 1)
+            original_epoch = step.lease_epoch
+            uow.save_workflow(run, created=False)
+            uow.commit()
+        except Exception:
+            uow.rollback()
+            raise
+        clock.advance(5)
+        final_service = WorkflowStepService(
+            uow_factory=uow_factory,
+            executor=_SuccessExecutor(),
+            clock=clock,
+            id_generator=Uuid4Generator(),
+            logger=harness.runtime.logger,
+            metrics=harness.metrics,
+            config=WorkflowStepServiceConfig(lease_ttl_seconds=10),
+            worker_id="old-worker",
+        )
+        barrier = threading.Barrier(2)
+        errors: list[BaseException] = []
+
+        def _recover(
+            barrier: threading.Barrier = barrier,
+            harness: Harness = harness,
+            clock: MutableClock = clock,
+            errors: list[BaseException] = errors,
+        ) -> None:
+            try:
+                barrier.wait(timeout=5)
+                harness.runtime.step_service.recover_expired_steps(now=clock.now())
+            except BaseException as exc:  # pragma: no cover - failure path
+                errors.append(exc)
+
+        def _finalize(
+            barrier: threading.Barrier = barrier,
+            final_service: WorkflowStepService = final_service,
+            workflow_id: UUID = workflow_id,
+            step_id: UUID = step_id,
+            original_epoch: int = original_epoch,
+            errors: list[BaseException] = errors,
+        ) -> None:
+            try:
+                barrier.wait(timeout=5)
+                final_service._record_result(  # noqa: SLF001
+                    workflow_id,
+                    step_id,
+                    original_epoch,
+                    StepExecutionResult(outcome=StepExecutorOutcome.SUCCEEDED, executor_ref="old-ok"),
+                )
+            except BaseException as exc:  # pragma: no cover - failure path
+                errors.append(exc)
+
+        recovery_thread = threading.Thread(target=_recover)
+        final_thread = threading.Thread(target=_finalize)
+        recovery_thread.start()
+        final_thread.start()
+        recovery_thread.join(timeout=15)
+        final_thread.join(timeout=15)
+        assert not recovery_thread.is_alive()
+        assert not final_thread.is_alive()
+        assert errors == []
+        final_view = harness.runtime.orchestrator.get_workflow(workflow_id)
+        assert final_view.state == "ANALYZING"
+        final_step = final_view.steps[0]
+        assert final_step.state in {"PENDING", "SUCCEEDED"}
+        if final_step.state == "PENDING":
+            assert final_step.attempt == 2
+            assert final_step.last_error_code == "LEASE_EXPIRED"
+        else:
+            assert final_step.attempt == 1
+
+
+def test_relay_backoff_max_attempts_dead_letter_transfer_and_permanent_error(db_engine: Engine) -> None:
+    now = START
+    event_id = _seed_workflow_outbox(
+        db_engine,
+        now,
+        repository_id=101,
+        issue_number=60,
+        idempotency_key="wf-relay-backoff",
+        correlation_id="corr-relay-backoff",
+    )
+    factory = SqlAlchemyRelayUnitOfWorkFactory(db_engine, [m1_source_factory, m2_source_factory])
+    uow = factory.create()
+    uow.begin()
+    envelope = uow.sources[0].claim_one_unpublished(now, max_attempts=3)
+    assert envelope is not None and envelope.event_id == event_id
+    uow.rollback()
+
+    outcome1 = _record_relay_failure(factory, "github_integration", event_id, now, 3)
+    assert outcome1.attempts == 1 and outcome1.exhausted is False
+    assert outcome1.error_code == "RELAY_FAILURE"
+    assert outcome1.next_attempt_at > now
+
+    uow = factory.create()
+    uow.begin()
+    assert uow.sources[0].claim_one_unpublished(now, max_attempts=3) is None
+    assert uow.relay_attempt_is_due("github_integration", event_id, now, 3) is False
+    uow.rollback()
+
+    due_at = outcome1.next_attempt_at
+    uow = factory.create()
+    uow.begin()
+    claimed_again = uow.sources[0].claim_one_unpublished(due_at, max_attempts=3)
+    assert claimed_again is not None and claimed_again.event_id == event_id
+    assert uow.relay_attempt_is_due("github_integration", event_id, due_at, 3) is True
+    uow.rollback()
+
+    outcome2 = _record_relay_failure(factory, "github_integration", event_id, due_at, 3)
+    assert outcome2.attempts == 2 and outcome2.exhausted is False
+    outcome3 = _record_relay_failure(factory, "github_integration", event_id, outcome2.next_attempt_at, 3)
+    assert outcome3.attempts == 3 and outcome3.exhausted is True
+    assert outcome3.error_code == "RELAY_RETRIES_EXHAUSTED"
+
+    uow = factory.create()
+    uow.begin()
+    assert uow.sources[0].claim_one_unpublished(now + timedelta(hours=1), max_attempts=3) is None
+    assert uow.relay_attempt_is_due("github_integration", event_id, now + timedelta(hours=1), 3) is False
+    uow.rollback()
+
     uow = factory.create()
     uow.begin()
     try:
-        run = uow.get_workflow(workflow_id, for_update=True)
-        assert run is not None
-        for step in run.steps:
-            if step.state in ("PENDING", "LEASED"):
-                step.cancel(now)
-        run.state = WorkflowState.CREATING_PR
-        run.updated_at = now
-        create_pr_step = run.schedule_active_step(now)
-        assert create_pr_step is not None
-        uow.save_workflow(run, created=False)
+        transferred = uow.dead_letter_relay_event(
+            envelope,
+            [Subscription("workflow", 5)],
+            outcome3.error_code,
+            "relay exhausted",
+            outcome3.attempts,
+            due_at,
+        )
+        source = next(s for s in uow.sources if s.source_module == "github_integration")
+        source.mark_published(event_id, due_at)
         uow.commit()
     except Exception:
         uow.rollback()
         raise
+    assert transferred == 1
+    assert _count(db_engine, inbox_messages) == 1
+    assert _scalar(db_engine, select(inbox_messages.c.status)) == "DEAD_LETTERED"
+    assert _count(db_engine, dead_letters) == 1
+    assert _scalar(db_engine, select(dead_letters.c.failure_code)) == "RELAY_RETRIES_EXHAUSTED"
+    assert _scalar(db_engine, select(M1_OUTBOX.c.published_at).where(M1_OUTBOX.c.id == event_id)) is not None
+
+    event2 = _seed_workflow_outbox(
+        db_engine,
+        due_at,
+        repository_id=101,
+        issue_number=61,
+        idempotency_key="wf-relay-permanent",
+        correlation_id="corr-relay-permanent",
+    )
+    outcome_perm = _record_relay_failure(factory, "github_integration", event2, due_at, 5, permanent=True)
+    assert outcome_perm.attempts == 1 and outcome_perm.exhausted is True
+    assert outcome_perm.error_code == "RELAY_PERMANENT_ERROR"
+
+
+def _record_relay_failure(
+    factory: SqlAlchemyRelayUnitOfWorkFactory,
+    source_module: str,
+    event_id: UUID,
+    now: datetime,
+    max_attempts: int,
+    *,
+    permanent: bool = False,
+) -> Any:
+    uow = factory.create()
+    uow.begin()
+    try:
+        outcome = uow.record_relay_failure(source_module, event_id, now, max_attempts, permanent=permanent)
+        uow.commit()
+        return outcome
+    except Exception:
+        uow.rollback()
+        raise
+
+
+def test_m2_event_with_explicit_scope_id_skips_sdd_lookup_and_uses_scope_id_correlation(
+    db_engine: Engine, tmp_path: Path
+) -> None:
+    class _ForbiddenLookupSddPort:
+        def __init__(self, inner: SpecificationEngineSddPort) -> None:
+            self.inner = inner
+            self.get_calls: list[UUID] = []
+            self.create_calls = 0
+
+        def create_scope(self, **kwargs: Any) -> UUID:
+            self.create_calls += 1
+            return self.inner.create_scope(**kwargs)
+
+        def get_artifact_scope(self, artifact_id: UUID) -> tuple[UUID, str] | None:
+            self.get_calls.append(artifact_id)
+            raise AssertionError("GetArtifact must not be called when scope_id is explicit")
+
+    clock = MutableClock()
+    gateway = InMemoryApprovalGateway()
+    spec = SpecificationEngine(
+        uow_factory=SqlAlchemySpecificationUnitOfWorkFactory(db_engine),
+        content_store=FileSystemContentStore(tmp_path / "content"),
+        schema_validator=JsonSchema202012Validator(),
+        approval_gateway=gateway,
+        semantic_analysis=None,
+        clock=clock,
+        id_generator=Uuid4Generator(),
+    )
+    spec.seed_builtin_configuration()
+    sdd_port = _ForbiddenLookupSddPort(SpecificationEngineSddPort(spec))
+    runtime = build_workflow_runtime(
+        engine=db_engine,
+        specification_engine=spec,
+        sdd_port=sdd_port,
+        clock=clock,
+        id_generator=Uuid4Generator(),
+        worker_id="worker-scope-direct",
+        auto_start_maintenance=False,
+    )
+    harness = Harness(db_engine, spec, gateway, clock, runtime, runtime.metrics)
+    workflow_id = _create_workflow(harness)
+    scope_id = runtime.orchestrator.get_workflow(workflow_id).scope_id
+
+    # Real M2 event carrying scope_id: envelope correlation uses scope_id, payload unchanged.
+    prd = _propose(harness, scope_id, ArtifactType.PRD, prd_content(), "prd-corr", caller_role="product_agent")
+    relay_stats = runtime.relay.run_once(max_events_per_source=10)
+    assert relay_stats.published == 1
+    with db_engine.connect() as connection:
+        inbox_row = connection.execute(
+            select(
+                inbox_messages.c.event_type,
+                inbox_messages.c.correlation_id,
+                inbox_messages.c.payload,
+            ).where(inbox_messages.c.event_type == "ArtifactVersionCreated")
+        ).one()
+    assert inbox_row.correlation_id == str(scope_id)
+    assert inbox_row.payload["scope_id"] == str(scope_id)
+    assert runtime.inbox_worker.run_once() is True
+
+    artifact_id = prd.artifact_id
+    _insert_synthetic_inbox(
+        db_engine,
+        source_module="specification",
+        event_type="ArtifactValidated",
+        payload={
+            "scope_id": str(scope_id),
+            "artifact_type": "FUNCTIONAL_SPECIFICATION",
+            "artifact_ref": {
+                "artifact_id": str(artifact_id),
+                "version": 1,
+                "content_hash": "sha256:" + "d" * 64,
+                "schema_version": 1,
+            },
+            "version_id": str(uuid4()),
+        },
+        now=clock.now(),
+    )
+    assert runtime.inbox_worker.run_once() is True
+    view = runtime.orchestrator.get_workflow(workflow_id)
+    assert view.state == "AWAITING_SPEC_APPROVAL"
+    assert sdd_port.get_calls == []
+    assert _count(db_engine, artifact_scope_index) == 1
+
+
+def test_retry_after_precreated_scope_is_safe_and_idempotent(db_engine: Engine, tmp_path: Path) -> None:
+    harness = _make_harness(db_engine, tmp_path)
+    scope_id = _scope_id_for(101, 13)
+    sdd = SpecificationEngineSddPort(harness.spec)
+    created_scope = sdd.create_scope(
+        scope_id=scope_id,
+        project_key="github:101",
+        change_key="issue:13",
+        profile_key="minimal",
+        profile_version=1,
+        idempotency_key="precreated-orphan-scope",
+    )
+    assert created_scope == scope_id
+    assert _scalar(db_engine, select(func.count()).select_from(text("specification.scopes"))) == 1
+    workflow_id = _create_workflow(
+        harness,
+        issue_number=13,
+        idempotency_key="wf-orphan-scope",
+        correlation_id="corr-orphan-scope",
+    )
     view = harness.runtime.orchestrator.get_workflow(workflow_id)
-    assert view.state == "CREATING_PR"
-    assert [step.step_name for step in view.steps if step.state == "PENDING"] == ["create_pr"]
-    assert harness.runtime.step_service.run_once() is True
-    finished = harness.runtime.orchestrator.get_workflow(workflow_id)
-    assert finished.state == "COMPLETED"
-    assert finished.terminal_reason == "STEP_SUCCEEDED"
-    assert finished.terminal_at is not None
-    assert any(step.step_name == "create_pr" and step.state == "SUCCEEDED" for step in finished.steps)
-    events = _workflow_events(db_engine, workflow_id)
-    assert "WorkflowCompleted" in events
-    assert "StepAttemptRecorded" in events
+    assert view.scope_id == scope_id
+    assert view.state == "ANALYZING"
+    assert _scalar(db_engine, select(func.count()).select_from(text("specification.scopes"))) == 1
+
+
+def test_real_relay_backoff_then_dead_letter_transfer_on_simulated_db_failure(db_engine: Engine) -> None:
+    from specflow.event_delivery.adapters.observability import JsonDeliveryLogger
+
+    clock = MutableClock()
+    seed_event = _seed_workflow_outbox(
+        db_engine,
+        clock.now(),
+        repository_id=101,
+        issue_number=70,
+        idempotency_key="wf-relay-real-failure",
+        correlation_id="corr-relay-real-failure",
+    )
+    with db_engine.begin() as connection:
+        connection.execute(
+            text(
+                """
+                CREATE OR REPLACE FUNCTION eventing.test_fail_pending_inbox()
+                RETURNS trigger LANGUAGE plpgsql AS $$
+                BEGIN
+                    IF NEW.status = 'PENDING' AND NEW.consumer_name = 'workflow' THEN
+                        RAISE EXCEPTION 'simulated relay insertion failure';
+                    END IF;
+                    RETURN NEW;
+                END;
+                $$
+                """
+            )
+        )
+        connection.execute(
+            text(
+                """
+                CREATE TRIGGER test_fail_pending_inbox_trigger
+                BEFORE INSERT ON eventing.inbox_messages
+                FOR EACH ROW EXECUTE FUNCTION eventing.test_fail_pending_inbox()
+                """
+            )
+        )
+    registry = StaticSubscriptionRegistry()
+    registry.register("github_integration", "WorkflowRequested", Subscription("workflow", 5))
+    relay = OutboxRelay(
+        uow_factory=SqlAlchemyRelayUnitOfWorkFactory(db_engine, [m1_source_factory, m2_source_factory]),
+        subscriptions=registry,
+        clock=clock,
+        logger=JsonDeliveryLogger("specflow.test.relay"),
+        metrics=InMemoryMetricsCollector(),
+        relay_retry_policy=RetryPolicy(max_attempts=2),
+    )
+    try:
+        first = relay.run_once(max_events_per_source=10)
+        assert first.failures == 1
+        assert first.dead_lettered == 0
+        assert first.published == 0
+        assert _count(db_engine, dead_letters) == 0
+        assert _scalar(db_engine, select(relay_attempts.c.attempts).where(relay_attempts.c.event_id == seed_event)) == 1
+        next_at = _scalar(
+            db_engine, select(relay_attempts.c.next_attempt_at).where(relay_attempts.c.event_id == seed_event)
+        )
+        assert isinstance(next_at, datetime) and next_at > clock.now()
+        skipped = relay.run_once(max_events_per_source=10)
+        assert skipped.published == 0 and skipped.failures == 0
+        assert _count(db_engine, dead_letters) == 0
+
+        clock.advance((next_at - clock.now()).total_seconds() + 1)
+        second = relay.run_once(max_events_per_source=10)
+        assert second.failures == 1
+        assert second.dead_lettered == 1
+        assert second.published == 0
+        assert _scalar(db_engine, select(relay_attempts.c.attempts).where(relay_attempts.c.event_id == seed_event)) == 2
+        assert _scalar(db_engine, select(relay_attempts.c.last_error_code)) == "RELAY_RETRIES_EXHAUSTED"
+        assert _scalar(db_engine, select(M1_OUTBOX.c.published_at).where(M1_OUTBOX.c.id == seed_event)) is not None
+        assert _scalar(db_engine, select(inbox_messages.c.status)) == "DEAD_LETTERED"
+        assert _scalar(db_engine, select(dead_letters.c.failure_code)) == "RELAY_RETRIES_EXHAUSTED"
+        assert _scalar(db_engine, select(dead_letters.c.attempts)) == 2
+        assert _scalar(db_engine, select(dead_letters.c.source_event_id)) == seed_event
+        third = relay.run_once(max_events_per_source=10)
+        assert third.published == 0 and third.failures == 0 and third.dead_lettered == 0
+    finally:
+        with db_engine.begin() as connection:
+            connection.execute(
+                text("DROP TRIGGER IF EXISTS test_fail_pending_inbox_trigger ON eventing.inbox_messages")
+            )
+            connection.execute(text("DROP FUNCTION IF EXISTS eventing.test_fail_pending_inbox()"))

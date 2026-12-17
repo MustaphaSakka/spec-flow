@@ -6,6 +6,7 @@ import time
 from datetime import timedelta
 
 from ...shared.clock import Clock
+from ...shared.tracing import NoOpTracer, TechnicalTracer, span_attributes
 from .contracts import (
     InboxMessage,
     LeaseContext,
@@ -35,6 +36,7 @@ class InboxWorker:
         heartbeat_interval_seconds: float = 10.0,
         retry_policy: RetryPolicy | None = None,
         rng: random.Random | None = None,
+        tracer: TechnicalTracer | None = None,
     ) -> None:
         if lease_ttl_seconds <= 0:
             raise ValueError("lease_ttl_seconds must be positive")
@@ -49,17 +51,28 @@ class InboxWorker:
         self._heartbeat_interval = heartbeat_interval_seconds
         self._retry_policy = retry_policy or RetryPolicy()
         self._rng = rng or random.Random()
+        self._tracer = tracer if tracer is not None else NoOpTracer()
 
     def run_once(self) -> bool:
         now = self._clock.now()
-        message = self._store.claim_next(
-            self._consumer_name,
-            self._worker_id,
-            now,
-            self._lease_ttl_seconds,
-        )
-        if message is None:
-            return False
+        with self._tracer.start_span(
+            "event.inbox.claim",
+            span_attributes(consumer=self._consumer_name, worker_id=self._worker_id),
+        ) as claim_span:
+            message = self._store.claim_next(
+                self._consumer_name,
+                self._worker_id,
+                now,
+                self._lease_ttl_seconds,
+            )
+            if message is None:
+                claim_span.set_attribute("outcome", "empty")
+                return False
+            claim_span.set_attribute("inbox_id", str(message.id))
+            claim_span.set_attribute("event_id", str(message.envelope.event_id))
+            claim_span.set_attribute("correlation_id", message.envelope.correlation_id)
+            claim_span.set_attribute("lease_epoch", message.lease_epoch)
+            claim_span.set_attribute("outcome", "claimed")
         started = time.perf_counter()
         lease = LeaseContext(
             inbox_id=message.id,
@@ -79,52 +92,72 @@ class InboxWorker:
             lease_epoch=lease.epoch,
             correlation_id=message.envelope.correlation_id,
         )
-        stop_heartbeat = threading.Event()
-        heartbeat_thread: threading.Thread | None = None
-        if self._heartbeat_interval > 0 and self._heartbeat_interval < self._lease_ttl_seconds:
-            heartbeat_thread = threading.Thread(
-                target=self._heartbeat_loop,
-                args=(message, lease, stop_heartbeat),
-                name=f"heartbeat-{message.id}",
-                daemon=True,
-            )
-            heartbeat_thread.start()
-        try:
-            self._handler.handle(message, lease)
-        except LeaseLostError:
-            self._metrics.increment("inbox_lease_lost_total")
-            self._logger.warning(
-                "event_inbox_lease_lost",
-                inbox_id=str(message.id),
+        with self._tracer.start_span(
+            "event.consume",
+            span_attributes(
                 consumer=self._consumer_name,
-                event_id=str(message.envelope.event_id),
-                lease_epoch=lease.epoch,
-            )
-            return True
-        except PermanentMessageError as exc:
-            self._finish_dead_letter(message, lease, "PERMANENT_ERROR", str(exc) or type(exc).__name__)
-            return True
-        except Exception as exc:
-            self._handle_retryable_failure(message, lease, exc)
-            return True
-        else:
-            elapsed = time.perf_counter() - started
-            self._metrics.increment("inbox_processed_total")
-            self._metrics.observe_seconds("inbox_processing_seconds", elapsed)
-            self._logger.info(
-                "event_inbox_processed",
                 inbox_id=str(message.id),
-                consumer=self._consumer_name,
+                source_module=message.envelope.source_module,
                 event_id=str(message.envelope.event_id),
                 event_type=message.envelope.event_type,
                 correlation_id=message.envelope.correlation_id,
-                duration_ms=round(elapsed * 1000, 3),
-            )
-            return True
-        finally:
-            stop_heartbeat.set()
-            if heartbeat_thread is not None:
-                heartbeat_thread.join(timeout=1.0)
+                attempt=message.attempts,
+                lease_epoch=lease.epoch,
+            ),
+        ) as consume_span:
+            stop_heartbeat = threading.Event()
+            heartbeat_thread: threading.Thread | None = None
+            if self._heartbeat_interval > 0 and self._heartbeat_interval < self._lease_ttl_seconds:
+                heartbeat_thread = threading.Thread(
+                    target=self._heartbeat_loop,
+                    args=(message, lease, stop_heartbeat),
+                    name=f"heartbeat-{message.id}",
+                    daemon=True,
+                )
+                heartbeat_thread.start()
+            try:
+                self._handler.handle(message, lease)
+            except LeaseLostError as exc:
+                consume_span.record_exception(exc)
+                consume_span.set_attribute("outcome", "lease_lost")
+                self._metrics.increment("inbox_lease_lost_total")
+                self._logger.warning(
+                    "event_inbox_lease_lost",
+                    inbox_id=str(message.id),
+                    consumer=self._consumer_name,
+                    event_id=str(message.envelope.event_id),
+                    lease_epoch=lease.epoch,
+                )
+                return True
+            except PermanentMessageError as exc:
+                consume_span.record_exception(exc)
+                consume_span.set_attribute("outcome", "dead_lettered_permanent")
+                self._finish_dead_letter(message, lease, "PERMANENT_ERROR", str(exc) or type(exc).__name__)
+                return True
+            except Exception as exc:
+                consume_span.record_exception(exc)
+                outcome = self._handle_retryable_failure(message, lease, exc)
+                consume_span.set_attribute("outcome", outcome)
+                return True
+            else:
+                elapsed = time.perf_counter() - started
+                consume_span.set_attribute("outcome", "processed")
+                self._metrics.increment("inbox_processed_total")
+                self._metrics.observe_seconds("inbox_processing_seconds", elapsed)
+                self._logger.info(
+                    "event_inbox_processed",
+                    inbox_id=str(message.id),
+                    consumer=self._consumer_name,
+                    event_id=str(message.envelope.event_id),
+                    event_type=message.envelope.event_type,
+                    correlation_id=message.envelope.correlation_id,
+                    duration_ms=round(elapsed * 1000, 3),
+                )
+                return True
+            finally:
+                stop_heartbeat.set()
+                if heartbeat_thread is not None:
+                    heartbeat_thread.join(timeout=1.0)
 
     def _heartbeat_loop(self, message: InboxMessage, lease: LeaseContext, stop: threading.Event) -> None:
         interval = self._heartbeat_interval
@@ -150,11 +183,11 @@ class InboxWorker:
                     lease_epoch=lease.epoch,
                 )
 
-    def _handle_retryable_failure(self, message: InboxMessage, lease: LeaseContext, exc: Exception) -> None:
+    def _handle_retryable_failure(self, message: InboxMessage, lease: LeaseContext, exc: Exception) -> str:
         error_code = type(exc).__name__
         if message.attempts >= message.max_attempts:
             self._finish_dead_letter(message, lease, "RETRIES_EXHAUSTED", error_code, last_error=error_code)
-            return
+            return "dead_lettered_exhausted"
         delay = self._retry_policy.delay_seconds(message.attempts, self._rng)
         next_attempt_at = self._clock.now() + timedelta(seconds=delay)
         updated = self._store.record_retry(
@@ -176,14 +209,15 @@ class InboxWorker:
                 error_code=error_code,
                 delay_seconds=round(delay, 3),
             )
-        else:
-            self._metrics.increment("inbox_lease_lost_total")
-            self._logger.warning(
-                "event_inbox_retry_lease_lost",
-                inbox_id=str(message.id),
-                consumer=self._consumer_name,
-                event_id=str(message.envelope.event_id),
-            )
+            return "retry_scheduled"
+        self._metrics.increment("inbox_lease_lost_total")
+        self._logger.warning(
+            "event_inbox_retry_lease_lost",
+            inbox_id=str(message.id),
+            consumer=self._consumer_name,
+            event_id=str(message.envelope.event_id),
+        )
+        return "lease_lost"
 
     def _finish_dead_letter(
         self,

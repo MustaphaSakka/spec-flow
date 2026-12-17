@@ -15,12 +15,14 @@ from sqlalchemy import (
     Table,
     Uuid,
     func,
+    or_,
     select,
     update,
 )
 from sqlalchemy.dialects.postgresql import JSONB
 
 from ..application.contracts import ENVELOPE_VERSION, EventEnvelope
+from .persistence.tables import relay_attempts
 
 # Définitions minimales des tables d'outbox productrices (lecture/écriture publiées par leurs contrats).
 M1_OUTBOX = Table(
@@ -70,10 +72,22 @@ class SqlAlchemyOutboxSource:
         self._correlation_keys = correlation_keys
         self._idempotency_keys = idempotency_keys
 
-    def claim_one_unpublished(self, now: datetime) -> EventEnvelope | None:
+    def claim_one_unpublished(self, now: datetime, *, max_attempts: int | None = None) -> EventEnvelope | None:
+        backoff_conditions = [relay_attempts.c.next_attempt_at > now]
+        if max_attempts is not None:
+            backoff_conditions.append(relay_attempts.c.attempts >= max_attempts)
+        excluded = (
+            select(relay_attempts.c.event_id)
+            .where(
+                relay_attempts.c.source_module == self.source_module,
+                relay_attempts.c.event_id == self._table.c.id,
+                or_(*backoff_conditions),
+            )
+            .exists()
+        )
         statement = (
             select(self._table)
-            .where(self._table.c.published_at.is_(None))
+            .where(self._table.c.published_at.is_(None), ~excluded)
             .order_by(self._table.c.occurred_at, self._table.c.id)
             .limit(1)
             .with_for_update(skip_locked=True)
@@ -136,7 +150,7 @@ def m2_source_factory(connection: Connection) -> SqlAlchemyOutboxSource:
         connection=connection,
         table=M2_OUTBOX,
         source_module="specification",
-        correlation_keys=("correlation_id", "correlationId"),
+        correlation_keys=("scope_id", "correlation_id", "correlationId"),
         idempotency_keys=("idempotency_key", "idempotencyKey"),
     )
 

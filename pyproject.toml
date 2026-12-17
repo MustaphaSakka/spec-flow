@@ -16,6 +16,7 @@ dependencies = [
     "psycopg[binary]>=3.2,<4",
     "alembic>=1.13,<2",
     "jsonschema>=4.23,<5",
+    "opentelemetry-api>=1.25,<2",
 ]
 
 [dependency-groups]
@@ -193,6 +194,7 @@ forbidden_modules = [
     "alembic",
     "psycopg",
     "httpx",
+    "opentelemetry",
     "specflow.event_delivery.adapters",
     "specflow.workflow",
     "specflow.github_integration",
@@ -225,6 +227,7 @@ forbidden_modules = [
     "psycopg",
     "httpx",
     "jsonschema",
+    "opentelemetry",
     "github",
     "openai",
     "anthropic",
@@ -253,6 +256,7 @@ forbidden_modules = [
     "psycopg",
     "httpx",
     "jsonschema",
+    "opentelemetry",
     "github",
     "openai",
     "anthropic",

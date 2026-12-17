@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import json
 import random
 from datetime import datetime, timedelta
 from typing import Any
@@ -9,7 +8,7 @@ from uuid import UUID, uuid4
 from sqlalchemy import Engine, func, select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 
-from ...application.contracts import InboxStatus, RetryPolicy
+from ...application.contracts import InboxStatus, ReplayConflictError, RetryPolicy
 from ...application.ports import RecoveryReport, ReplayResult
 from .tables import audit_log, dead_letters, inbox_messages, relay_attempts, replay_commands
 
@@ -134,6 +133,29 @@ class SqlAlchemyEventDeliveryMaintenanceStore:
                 ).scalar_one()
             )
 
+    def record_replay_rejected(
+        self,
+        dead_letter_id: UUID,
+        actor_id: str,
+        idempotency_key: str,
+        reason_code: str,
+        now: datetime,
+    ) -> None:
+        with self._engine.begin() as connection:
+            connection.execute(
+                pg_insert(audit_log).values(
+                    id=uuid4(),
+                    occurred_at=now,
+                    actor_id=actor_id,
+                    action="dead_letter_replay_rejected",
+                    subject=str(dead_letter_id),
+                    details={
+                        "idempotency_key": idempotency_key,
+                        "reason_code": reason_code,
+                    },
+                )
+            )
+
     def replay_dead_letter(
         self,
         dead_letter_id: UUID,
@@ -144,12 +166,18 @@ class SqlAlchemyEventDeliveryMaintenanceStore:
         with self._engine.begin() as connection:
             existing = (
                 connection.execute(
-                    select(replay_commands.c.result).where(replay_commands.c.idempotency_key == idempotency_key)
+                    select(
+                        replay_commands.c.dead_letter_id,
+                        replay_commands.c.actor_id,
+                        replay_commands.c.result,
+                    ).where(replay_commands.c.idempotency_key == idempotency_key)
                 )
                 .mappings()
                 .first()
             )
             if existing is not None:
+                if str(existing["dead_letter_id"]) != str(dead_letter_id) or str(existing["actor_id"]) != actor_id:
+                    raise ReplayConflictError("idempotency key is already bound to another dead letter or actor")
                 raw = existing["result"]
                 if not isinstance(raw, dict):
                     raise ValueError("invalid stored replay result")
@@ -225,6 +253,3 @@ class SqlAlchemyEventDeliveryMaintenanceStore:
                 )
             )
             return result
-
-
-_ = json

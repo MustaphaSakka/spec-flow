@@ -51,6 +51,37 @@ class WorkflowSettings(BaseSettings):
         gt=0,
         validation_alias=AliasChoices("EVENTING_INBOX_MAX_ATTEMPTS", "inbox_max_attempts"),
     )
+    maintenance_cycle_interval_seconds: float = Field(
+        default=1.0,
+        gt=0,
+        validation_alias=AliasChoices("MAINTENANCE_CYCLE_INTERVAL_SECONDS", "maintenance_cycle_interval_seconds"),
+    )
+    maintenance_recovery_interval_seconds: float = Field(
+        default=30.0,
+        gt=0,
+        validation_alias=AliasChoices("MAINTENANCE_RECOVERY_INTERVAL_SECONDS", "maintenance_recovery_interval_seconds"),
+    )
+    maintenance_reconciliation_interval_seconds: float = Field(
+        default=300.0,
+        gt=0,
+        validation_alias=AliasChoices(
+            "MAINTENANCE_RECONCILIATION_INTERVAL_SECONDS", "maintenance_reconciliation_interval_seconds"
+        ),
+    )
+    maintenance_max_messages_per_cycle: int = Field(
+        default=100,
+        gt=0,
+        validation_alias=AliasChoices("MAINTENANCE_MAX_MESSAGES_PER_CYCLE", "maintenance_max_messages_per_cycle"),
+    )
+    maintenance_max_steps_per_cycle: int = Field(
+        default=10,
+        gt=0,
+        validation_alias=AliasChoices("MAINTENANCE_MAX_STEPS_PER_CYCLE", "maintenance_max_steps_per_cycle"),
+    )
+    maintenance_auto_start: bool = Field(
+        default=True,
+        validation_alias=AliasChoices("MAINTENANCE_AUTO_START", "maintenance_auto_start"),
+    )
 
     @field_validator("database_url")
     @classmethod

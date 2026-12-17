@@ -116,6 +116,21 @@ class EventDeliveryMaintenanceService:
                 actor_id=actor_id,
                 reason_code="unauthorized_actor",
             )
+            try:
+                self._store.record_replay_rejected(
+                    dead_letter_id,
+                    actor_id,
+                    idempotency_key,
+                    "unauthorized_actor",
+                    now,
+                )
+            except Exception as audit_exc:
+                self._logger.error(
+                    "dead_letter_replay_rejected_audit_error",
+                    dead_letter_id=str(dead_letter_id),
+                    actor_id=actor_id,
+                    error_type=type(audit_exc).__name__,
+                )
             raise PermissionError("actor is not authorized to replay dead letters")
         result = self._store.replay_dead_letter(dead_letter_id, actor_id, idempotency_key, now)
         if result.replayed:

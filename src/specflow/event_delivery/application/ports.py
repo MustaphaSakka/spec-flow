@@ -15,7 +15,7 @@ class OutboxSourcePort(Protocol):
 
     source_module: str
 
-    def claim_one_unpublished(self, now: datetime) -> EventEnvelope | None: ...
+    def claim_one_unpublished(self, now: datetime, *, max_attempts: int | None = None) -> EventEnvelope | None: ...
 
     def mark_published(self, event_id: UUID, published_at: datetime) -> None: ...
 
@@ -37,8 +37,41 @@ class RelayUnitOfWork(Protocol):
     def commit(self) -> None: ...
     def rollback(self) -> None: ...
 
-    def relay_attempt_is_due(self, source_module: str, event_id: UUID, now: datetime) -> bool: ...
-    def record_relay_failure(self, source_module: str, event_id: UUID, now: datetime, max_attempts: int) -> None: ...
+    def relay_attempt_is_due(
+        self,
+        source_module: str,
+        event_id: UUID,
+        now: datetime,
+        max_attempts: int | None = None,
+    ) -> bool: ...
+
+    def record_relay_failure(
+        self,
+        source_module: str,
+        event_id: UUID,
+        now: datetime,
+        max_attempts: int,
+        *,
+        permanent: bool = False,
+    ) -> RelayFailureOutcome: ...
+
+    def dead_letter_relay_event(
+        self,
+        envelope: EventEnvelope,
+        subscriptions: Sequence[Subscription],
+        failure_code: str,
+        failure_message: str,
+        attempts: int,
+        now: datetime,
+    ) -> int: ...
+
+
+@dataclass(frozen=True, slots=True)
+class RelayFailureOutcome:
+    attempts: int
+    exhausted: bool
+    next_attempt_at: datetime
+    error_code: str = "RELAY_FAILURE"
 
 
 class RelayUnitOfWorkFactory(Protocol):
@@ -104,6 +137,15 @@ class EventingMaintenanceStore(Protocol):
         idempotency_key: str,
         now: datetime,
     ) -> ReplayResult: ...
+
+    def record_replay_rejected(
+        self,
+        dead_letter_id: UUID,
+        actor_id: str,
+        idempotency_key: str,
+        reason_code: str,
+        now: datetime,
+    ) -> None: ...
 
 
 class OutboxStatsProvider(Protocol):

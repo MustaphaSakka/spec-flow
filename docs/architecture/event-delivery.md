@@ -32,9 +32,9 @@ flowchart LR
 
     subgraph ED["Module event_delivery (schéma eventing)"]
         RELAY["OutboxRelay\nremise transactionnelle"]
-        INBOX["InboxService\ninbox_messages"]
-        DLQ["DeadLetterService\ndead_letters"]
-        SWEEP["Recovery / Reconciliation\nsweeper + requêtes"]
+        INBOX["InboxWorker / InboxWorkerStore\ninbox_messages"]
+        DLQ["dead_letters + replay_commands\n+ eventing.audit_log"]
+        SWEEP["MaintenanceRunner\nEventDeliveryMaintenanceService"]
     end
 
     subgraph Consumers["Consommateurs (handlers métier)"]
@@ -63,6 +63,8 @@ flowchart LR
     SWEEP --> OUTBOX
 ```
 
+Tables du schéma `eventing` (migration `0003_m3_1_eventing_workflow`) : `inbox_messages` (inbox par consommateur, unicité `(consumer_name, source_module, source_event_id)`), `dead_letters` (DLQ), `relay_attempts` (backoff/plafond du relais), `subscriptions` (souscriptions), `replay_commands` (idempotence des rejeux liée à `(dead_letter_id, actor_id)`), `audit_log` (audit append-only des rejeux et refus). Aucune table des schémas `github_integration` ou `specification` n'est possédée par Event Delivery ; les outbox productrices sont lues via `OutboxSourcePort` sur la connexion du relais.
+
 ## 4. Enveloppe normalisée `EventEnvelope.v1`
 
 ```json
@@ -82,7 +84,7 @@ flowchart LR
 }
 ```
 
-Règles : le payload source n'est jamais réécrit. `idempotencyKey` M1 vient de `payload.idempotencyKey` ; pour M2 elle vaut `specification:{eventId}` (les handlers ajoutent leurs clés métier). `correlationId` M1 vient de `payload.correlationId` ; pour M2, utiliser `scope_id` s'il est présent (`ArtifactVersionCreated`, `ExternalReferenceLinked`), sinon fallback `eventId` puis résolution `artifact_id → scope_id` via le port de lecture SDD (`GetArtifact`) et cache local immuable côté consommateur. Les événements M3 incluent `correlation_id`/`causation_id` dans leur payload.
+Règles : le payload source n'est jamais réécrit. `idempotencyKey` M1 vient de `payload.idempotencyKey` ; pour M2 elle vaut `specification:{eventId}` (les handlers ajoutent leurs clés métier). `correlationId` M1 vient de `payload.correlationId` ; pour M2, `scope_id` est extrait en priorité s'il est présent (`ArtifactVersionCreated`, `ExternalReferenceLinked`) dans l'enveloppe, sans modifier le payload. Si le scope n'est pas fourni, le consommateur résout `artifact_id → scope_id` via le port de lecture SDD (`GetArtifact`) et met en cache le mapping dans `workflow.artifact_scope_index` (une lecture par artefact). Un événement M2 portant explicitement `scope_id` n'appelle jamais `GetArtifact`. Les événements M3 incluent `correlation_id`/`causation_id` dans leur payload.
 
 ## 5. Cycle de consommation et frontières transactionnelles
 
@@ -121,7 +123,8 @@ sequenceDiagram
 - **Fencing (jeton monotone)** : chaque claim incrémente `lease_epoch` ; le worker exécute ses effets métier dans une transaction qui se termine par `UPDATE eventing.inbox_messages SET status='PROCESSED' ... WHERE id=:id AND status='PROCESSING' AND lease_owner=:owner AND lease_epoch=:epoch`. Si le lease a été repris (epoch supérieur), aucune ligne n'est modifiée : le worker lève `LeaseLostError` et rollback l'ensemble (agrégats, outbox, inbox). Si le worker détient encore le verrou de ligne inbox, un claim concurrent attend la fin de la transaction. Preuve : aucun effet métier n'est visible sans confirmation conditionnelle réussie. Le heartbeat prolonge uniquement `lease_expires_at`.
 - **Validation** : type/version supportés et payload validés avant tout effet ; événement invalide/incompatible → DLQ (permanent), flux non bloqué.
 - **Retry** : backoff exponentiel plafonné + jitter ; `next_attempt_at` persisté ; nombre maximal configurable par consommateur.
-- **Rejeu DLQ** : commande opérateur autorisée, idempotente et auditée ; repasse par validation/handler.
+- **Relais et échecs** : avant chaque remise, le relais vérifie `relay_attempt_is_due()` et les sources filtrantes écartent les événements dont `next_attempt_at` est futur ou dont `attempts >= max_attempts`. Une erreur transitoire incrémente `relay_attempts.attempts` et fixe `next_attempt_at` (backoff). Une erreur permanente ou l'épuisement de `max_attempts` transfère l'événement vers l'inbox en statut `DEAD_LETTERED` + `dead_letters` pour les consommateurs abonnés, marque `published_at` dans la même transaction terminale (ou marque publié s'il n'y a aucun abonné) et alerte via `relay_attempts_exhausted`.
+- **Rejeu DLQ** : commande opérateur autorisée, idempotente et auditée ; chaque clé d'idempotence est liée à `(dead_letter_id, actor_id)` — une réutilisation pour une autre DLQ ou un autre acteur lève un conflit explicite. Les refus d'acteur non autorisé sont persistés dans `eventing.audit_log` (`dead_letter_replay_rejected`) et repassent par validation/handler après rejeu autorisé (`dead_letter_replayed`).
 
 ## 6. Scénarios de panne et comportement attendu
 
@@ -140,12 +143,12 @@ sequenceDiagram
 
 ## 7. Recovery et réconciliation
 
-- Sweeper au démarrage et périodique : relance la remise des outbox non publiées, reprend les `PENDING` échus, récupère les `PROCESSING` dont le lease est expiré.
+- Sweeper au démarrage et périodique : `MaintenanceRunner` (`src/specflow/workflow/bootstrap/maintenance.py`), démarré par le runtime avec intervalles configurables et arrêt propre, sérialise les cycles (verrou non bloquant) et déclenche relais, consommation inbox, recovery des leases expirés, exécution d’étapes et réconciliation. Un crash ou une erreur d’opération est journalisé sans arrêter la boucle.
 - Réconciliation : requêtes/worker détectant outbox non publiée > seuil, inbox `PENDING` en retard, `PROCESSING` bloqué, leases expirés non repris, DLQ non traitée, workflows actifs sans progression, approbations échues non expirées. Les réparations automatiques sont limitées aux reprises idempotentes ; le reste produit alertes/rapports.
 
 ## 8. Observabilité
 
-Logs structurés (`event_id`, `source_module`, `event_type`, `consumer`, `attempt`, `lease_owner`, `correlation_id`, `outcome`), métriques (`outbox_unpublished_count`, `oldest_unpublished_age_seconds`, `inbox_pending_count`, `inbox_processing_expired_leases`, `inbox_retries_total`, `inbox_dead_letters_total`, `workflow_step_leases_recovered_total`, `workflows_duration_exceeded_total`) et alertes sur seuils (outbox en retard, DLQ, inbox bloquée). Aucun secret ni payload sensible journalisé. **M3.1** émet les logs JSON expurgés et les métriques/alertes ; les spans OpenTelemetry (`event.relay`, `event.inbox.claim`, `event.consume`) ne sont pas instrumentés dans cet incrément (dépendance OTel non incluse ; corrélation portée par les logs et métriques).
+Logs structurés (`event_id`, `source_module`, `event_type`, `consumer`, `attempt`, `lease_owner`, `correlation_id`, `outcome`), **traces OpenTelemetry techniques** via `opentelemetry-api` (`event.relay`, `event.inbox.claim`, `event.consume`) portant `correlation_id`, `event_id`, `lease_epoch`, `outcome`, et métriques (`outbox_unpublished_count`, `oldest_unpublished_age_seconds`, `inbox_pending_count`, `inbox_processing_expired_leases`, `inbox_retries_total`, `inbox_dead_letters_total`, `workflow_step_leases_recovered_total`, `workflows_duration_exceeded_total`, `maintenance_cycles_total`) et alertes sur seuils (outbox en retard, DLQ, inbox bloquée). Aucun secret ni payload sensible n'est journalisé ni attaché aux spans. Les spans OTel sont réservés à l'observabilité **technique** ; l'observabilité IA (prompts, traces LLM, évaluations) reste séparée et rattachée à Langfuse lors des jalons d'agents (aucune dépendance Langfuse en M3.1).
 
 ## 9. Rétention et exploitation (OQ-06 — décision préalable à la production)
 

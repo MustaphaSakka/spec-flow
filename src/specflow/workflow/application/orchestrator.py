@@ -19,6 +19,7 @@ from ...event_delivery.application.contracts import (
 )
 from ...shared.clock import Clock
 from ...shared.ids import IdGenerator
+from ...shared.tracing import NoOpTracer, TechnicalTracer, span_attributes
 from ..domain.errors import InvalidTransitionError
 from ..domain.model import WorkflowRun, WorkflowStep
 from ..domain.state_machine import is_terminal
@@ -35,6 +36,7 @@ from .contracts import (
     ApprovalEventPayload,
     ArtifactEventPayload,
     ArtifactRefPayload,
+    CachedArtifactScope,
     CallerModel,
     CancelWorkflowCommand,
     RerunWorkflowCommand,
@@ -114,6 +116,7 @@ class WorkflowOrchestratorService:
         metrics: WorkflowMetrics,
         config: WorkflowConfig | None = None,
         gate_policy: GatePolicy | None = None,
+        tracer: TechnicalTracer | None = None,
     ) -> None:
         self._uow_factory = uow_factory
         self._sdd = sdd
@@ -123,6 +126,7 @@ class WorkflowOrchestratorService:
         self._metrics = metrics
         self._config = config or WorkflowConfig()
         self._gate_policy = gate_policy or DefaultGatePolicy()
+        self._tracer = tracer if tracer is not None else NoOpTracer()
 
     # ------------------------------------------------------------------ events
 
@@ -260,10 +264,17 @@ class WorkflowOrchestratorService:
         if event_type in ("ArtifactVersionCreated", "ValidationCompleted", "ExternalReferenceLinked"):
             self._logger.info("workflow_event_ignored", event_type=event_type)
             return
-        if payload.artifact_ref is None:
-            raise PermanentMessageError("missing_artifact_ref")
-        artifact_ref = payload.artifact_ref
-        scope_id, artifact_type = self._resolve_artifact_scope(uow, artifact_ref.artifact_id, now)
+        if payload.scope_id is not None:
+            scope_id = payload.scope_id
+            artifact_type = payload.artifact_type or ""
+            if event_type in ("ArtifactValidated", "ArtifactApproved") and not artifact_type:
+                raise PermanentMessageError("missing_artifact_type")
+            if payload.artifact_ref is not None and artifact_type:
+                self._cache_artifact_scope(uow, payload.artifact_ref.artifact_id, scope_id, artifact_type, now)
+        else:
+            if payload.artifact_ref is None:
+                raise PermanentMessageError("missing_artifact_ref")
+            scope_id, artifact_type = self._resolve_artifact_scope(uow, payload.artifact_ref.artifact_id, now)
         active = uow.find_active_workflow_by_scope(scope_id)
         if active is None:
             self._logger.info("workflow_event_no_active_workflow", scope_id=str(scope_id), event_type=event_type)
@@ -630,6 +641,25 @@ class WorkflowOrchestratorService:
         )
         return True
 
+    @staticmethod
+    def _cache_artifact_scope(
+        uow: WorkflowUnitOfWork,
+        artifact_id: UUID,
+        scope_id: UUID,
+        artifact_type: str,
+        now: datetime,
+    ) -> None:
+        if uow.get_cached_artifact_scope(artifact_id) is not None:
+            return
+        uow.save_cached_artifact_scope(
+            CachedArtifactScope(
+                artifact_id=artifact_id,
+                scope_id=scope_id,
+                artifact_type=artifact_type,
+                resolved_at=now,
+            )
+        )
+
     def _resolve_artifact_scope(self, uow: WorkflowUnitOfWork, artifact_id: UUID, now: datetime) -> tuple[UUID, str]:
         cached = uow.get_cached_artifact_scope(artifact_id)
         if cached is not None:
@@ -643,16 +673,7 @@ class WorkflowOrchestratorService:
         if resolved is None:
             raise PermanentMessageError("artifact_reference_not_found")
         scope_id, artifact_type = resolved
-        from .contracts import CachedArtifactScope
-
-        uow.save_cached_artifact_scope(
-            CachedArtifactScope(
-                artifact_id=artifact_id,
-                scope_id=scope_id,
-                artifact_type=artifact_type,
-                resolved_at=now,
-            )
-        )
+        self._cache_artifact_scope(uow, artifact_id, scope_id, artifact_type, now)
         self._metrics.increment("artifact_scope_cache_misses_total")
         return scope_id, artifact_type
 
@@ -672,117 +693,134 @@ class WorkflowOrchestratorService:
         created: bool = False,
     ) -> WorkflowStep | None:
         from_state = run.state
-        run.transition(to_state, trigger, now, reason_code=reason_code)
-        for active_step in run.steps:
-            if active_step.is_active:
-                active_step.cancel(now)
-        step = run.schedule_active_step(now) if to_state in DEFAULT_ACTIVE_STEP_BY_STATE else None
-        uow.save_workflow(run, created=created)
-        uow.append_transition(
-            WorkflowTransitionRecord(
-                workflow_run_id=run.id.value,
-                occurred_at=now,
-                trigger=trigger,
+        with self._tracer.start_span(
+            "workflow.transition",
+            span_attributes(
+                workflow_run_id=str(run.id.value),
+                correlation_id=run.correlation_id,
                 from_state=from_state.value,
                 to_state=to_state.value,
+                trigger=trigger,
                 actor_id=actor_id,
-                correlation_id=run.correlation_id,
                 reason_code=reason_code,
-                details={"trigger": trigger},
+            ),
+        ) as span:
+            run.transition(to_state, trigger, now, reason_code=reason_code)
+            for active_step in run.steps:
+                if active_step.is_active:
+                    active_step.cancel(now)
+            step = run.schedule_active_step(now) if to_state in DEFAULT_ACTIVE_STEP_BY_STATE else None
+            uow.save_workflow(run, created=created)
+            uow.append_transition(
+                WorkflowTransitionRecord(
+                    workflow_run_id=run.id.value,
+                    occurred_at=now,
+                    trigger=trigger,
+                    from_state=from_state.value,
+                    to_state=to_state.value,
+                    actor_id=actor_id,
+                    correlation_id=run.correlation_id,
+                    reason_code=reason_code,
+                    details={"trigger": trigger},
+                )
             )
-        )
-        if from_state is WorkflowState.RECEIVED:
-            self._emit_event(
-                uow,
-                run,
-                "WorkflowStarted",
-                now,
-                {"previous_state": from_state.value, "state": to_state.value},
-                causation_id=causation_id,
+            if from_state is WorkflowState.RECEIVED:
+                self._emit_event(
+                    uow,
+                    run,
+                    "WorkflowStarted",
+                    now,
+                    {"previous_state": from_state.value, "state": to_state.value},
+                    causation_id=causation_id,
+                )
+            if to_state in SUSPENDED_STATES:
+                self._emit_event(
+                    uow,
+                    run,
+                    "WorkflowSuspended",
+                    now,
+                    {
+                        "previous_state": from_state.value,
+                        "state": to_state.value,
+                        "reason_code": reason_code,
+                    },
+                    causation_id=causation_id,
+                )
+            elif from_state in SUSPENDED_STATES:
+                self._emit_event(
+                    uow,
+                    run,
+                    "WorkflowResumed",
+                    now,
+                    {"previous_state": from_state.value, "state": to_state.value, "reason_code": reason_code},
+                    causation_id=causation_id,
+                )
+            if to_state is WorkflowState.ESCALATED:
+                self._emit_event(
+                    uow,
+                    run,
+                    "WorkflowEscalated",
+                    now,
+                    {"previous_state": from_state.value, "state": to_state.value, "reason_code": reason_code},
+                    causation_id=causation_id,
+                )
+            elif to_state is WorkflowState.COMPLETED:
+                self._emit_event(
+                    uow,
+                    run,
+                    "WorkflowCompleted",
+                    now,
+                    {"previous_state": from_state.value, "state": to_state.value},
+                    causation_id=causation_id,
+                )
+            elif to_state is WorkflowState.FAILED:
+                self._emit_event(
+                    uow,
+                    run,
+                    "WorkflowFailed",
+                    now,
+                    {"previous_state": from_state.value, "state": to_state.value, "reason_code": reason_code},
+                    causation_id=causation_id,
+                )
+            elif to_state is WorkflowState.CANCELLED:
+                self._emit_event(
+                    uow,
+                    run,
+                    "WorkflowCancelled",
+                    now,
+                    {"previous_state": from_state.value, "state": to_state.value, "reason_code": reason_code},
+                    causation_id=causation_id,
+                )
+            if step is not None:
+                self._emit_event(
+                    uow,
+                    run,
+                    "StepScheduled",
+                    now,
+                    {
+                        "step_id": str(step.id.value),
+                        "step_name": step.step_name.value,
+                        "attempt": step.attempt,
+                        "previous_state": from_state.value,
+                        "state": to_state.value,
+                    },
+                    causation_id=causation_id,
+                )
+            self._metrics.increment("workflow_transitions_total")
+            self._logger.info(
+                "workflow_transition",
+                workflow_run_id=str(run.id.value),
+                from_state=from_state.value,
+                to_state=to_state.value,
+                trigger=trigger,
+                correlation_id=run.correlation_id,
             )
-        if to_state in SUSPENDED_STATES:
-            self._emit_event(
-                uow,
-                run,
-                "WorkflowSuspended",
-                now,
-                {
-                    "previous_state": from_state.value,
-                    "state": to_state.value,
-                    "reason_code": reason_code,
-                },
-                causation_id=causation_id,
-            )
-        elif from_state in SUSPENDED_STATES:
-            self._emit_event(
-                uow,
-                run,
-                "WorkflowResumed",
-                now,
-                {"previous_state": from_state.value, "state": to_state.value, "reason_code": reason_code},
-                causation_id=causation_id,
-            )
-        if to_state is WorkflowState.ESCALATED:
-            self._emit_event(
-                uow,
-                run,
-                "WorkflowEscalated",
-                now,
-                {"previous_state": from_state.value, "state": to_state.value, "reason_code": reason_code},
-                causation_id=causation_id,
-            )
-        elif to_state is WorkflowState.COMPLETED:
-            self._emit_event(
-                uow,
-                run,
-                "WorkflowCompleted",
-                now,
-                {"previous_state": from_state.value, "state": to_state.value},
-                causation_id=causation_id,
-            )
-        elif to_state is WorkflowState.FAILED:
-            self._emit_event(
-                uow,
-                run,
-                "WorkflowFailed",
-                now,
-                {"previous_state": from_state.value, "state": to_state.value, "reason_code": reason_code},
-                causation_id=causation_id,
-            )
-        elif to_state is WorkflowState.CANCELLED:
-            self._emit_event(
-                uow,
-                run,
-                "WorkflowCancelled",
-                now,
-                {"previous_state": from_state.value, "state": to_state.value, "reason_code": reason_code},
-                causation_id=causation_id,
-            )
-        if step is not None:
-            self._emit_event(
-                uow,
-                run,
-                "StepScheduled",
-                now,
-                {
-                    "step_id": str(step.id.value),
-                    "step_name": step.step_name.value,
-                    "attempt": step.attempt,
-                    "previous_state": from_state.value,
-                    "state": to_state.value,
-                },
-                causation_id=causation_id,
-            )
-        self._metrics.increment("workflow_transitions_total")
-        self._logger.info(
-            "workflow_transition",
-            workflow_run_id=str(run.id.value),
-            from_state=from_state.value,
-            to_state=to_state.value,
-            trigger=trigger,
-            correlation_id=run.correlation_id,
-        )
-        return step
+            if step is not None:
+                span.set_attribute("step_id", str(step.id.value))
+                span.set_attribute("step_name", step.step_name.value)
+                span.set_attribute("attempt", step.attempt)
+            span.set_attribute("outcome", "applied")
+            return step
 
     def _emit_event(
         self,
@@ -819,7 +857,7 @@ class WorkflowOrchestratorService:
 
     def cancel_workflow(self, command: CancelWorkflowCommand) -> WorkflowCommandResult:
         payload_hash = _command_hash(command.model_dump(mode="json"))
-        self._authorize_operator(command.caller)
+        self._authorize_human_operator(command.caller)
         uow = self._uow_factory.create()
         uow.begin()
         now = self._clock.now()
@@ -859,7 +897,7 @@ class WorkflowOrchestratorService:
 
     def rerun_workflow(self, command: RerunWorkflowCommand) -> WorkflowCommandResult:
         payload_hash = _command_hash(command.model_dump(mode="json"))
-        self._authorize_operator(command.caller)
+        self._authorize_human_operator(command.caller)
         uow = self._uow_factory.create()
         uow.begin()
         now = self._clock.now()
@@ -938,7 +976,7 @@ class WorkflowOrchestratorService:
 
     def resume_escalation(self, command: ResumeEscalationCommand) -> WorkflowCommandResult:
         payload_hash = _command_hash(command.model_dump(mode="json"))
-        self._authorize_operator(command.caller)
+        self._authorize_human_operator(command.caller)
         uow = self._uow_factory.create()
         uow.begin()
         now = self._clock.now()
@@ -979,7 +1017,7 @@ class WorkflowOrchestratorService:
 
     def abandon_workflow(self, command: AbandonWorkflowCommand) -> WorkflowCommandResult:
         payload_hash = _command_hash(command.model_dump(mode="json"))
-        self._authorize_operator(command.caller)
+        self._authorize_human_operator(command.caller)
         uow = self._uow_factory.create()
         uow.begin()
         now = self._clock.now()
@@ -1029,12 +1067,12 @@ class WorkflowOrchestratorService:
             uow.rollback()
 
     @staticmethod
-    def _authorize_operator(caller: CallerModel) -> None:
-        if caller.kind == "SYSTEM":
-            return
+    def _authorize_human_operator(caller: CallerModel) -> None:
         if caller.kind == "HUMAN" and caller.role in _OPERATOR_ROLES:
             return
-        raise UnauthorizedWorkflowActorError("only a maintainer/operator human or system actor is authorized")
+        raise UnauthorizedWorkflowActorError(
+            "only a human maintainer/operator actor is authorized for workflow commands"
+        )
 
     @staticmethod
     def _require_workflow(uow: WorkflowUnitOfWork, workflow_id: UUID, *, for_update: bool) -> WorkflowRun:

@@ -28,6 +28,7 @@ FORBIDDEN_IN_EVENT_DELIVERY_APPLICATION = {
     "alembic",
     "psycopg",
     "httpx",
+    "opentelemetry",
     "specflow.event_delivery.adapters",
     "specflow.bootstrap",
 }
@@ -54,6 +55,7 @@ FORBIDDEN_IN_WORKFLOW_APPLICATION = {
     "alembic",
     "psycopg",
     "httpx",
+    "opentelemetry",
     "specflow.workflow.adapters",
     "specflow.workflow.bootstrap",
     "specflow.human_approval",
@@ -166,3 +168,14 @@ def test_event_delivery_does_not_import_workflow_or_specification() -> None:
         )
         == set()
     )
+
+
+def test_m3_1_keeps_technical_observability_separate_from_langfuse_ai() -> None:
+    for module in (EVENT_DELIVERY, WORKFLOW):
+        for path in module.rglob("*.py"):
+            tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Import):
+                    assert all("langfuse" not in alias.name.lower() for alias in node.names)
+                elif isinstance(node, ast.ImportFrom) and node.module:
+                    assert "langfuse" not in node.module.lower()

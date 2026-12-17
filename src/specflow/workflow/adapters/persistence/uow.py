@@ -293,13 +293,24 @@ class SqlAlchemyWorkflowUnitOfWork:
                 )
                 .order_by(workflow_steps.c.created_at, workflow_steps.c.id)
                 .limit(1)
-                .with_for_update(skip_locked=True)
             )
             .first()
         )
         if row is None:
             return None
         return UUID(str(row[0])), UUID(str(row[1]))
+
+    def lock_step(self, step_id: UUID, *, skip_locked: bool = False) -> bool:
+        row = (
+            self._connection()
+            .execute(
+                select(workflow_steps.c.id)
+                .where(workflow_steps.c.id == step_id)
+                .with_for_update(skip_locked=skip_locked)
+            )
+            .first()
+        )
+        return row is not None
 
     def find_expired_step(self, now: datetime) -> tuple[UUID, UUID] | None:
         row = (
@@ -313,7 +324,6 @@ class SqlAlchemyWorkflowUnitOfWork:
                 )
                 .order_by(workflow_steps.c.lease_expires_at, workflow_steps.c.id)
                 .limit(1)
-                .with_for_update(skip_locked=True)
             )
             .first()
         )

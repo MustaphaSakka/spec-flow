@@ -8,17 +8,16 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from uuid import UUID, uuid4
 
-from ...event_delivery.application.contracts import TransientMessageError
 from ...shared.clock import Clock
 from ...shared.ids import IdGenerator
+from ...shared.tracing import NoOpTracer, TechnicalTracer, span_attributes
 from ..domain.errors import InvalidTransitionError, StepLeaseLostError
 from ..domain.model import WorkflowRun
 from ..domain.state_machine import is_terminal
 from ..domain.value_objects import (
+    DEFAULT_ACTIVE_STEP_BY_STATE,
     SUSPENDED_STATES,
-    CycleNumber,
     StepState,
-    WorkflowRunId,
     WorkflowState,
     WorkflowStepId,
 )
@@ -29,7 +28,7 @@ from .contracts import (
     WorkflowOutboxEvent,
     WorkflowTransitionRecord,
 )
-from .errors import WorkflowConflictError, WorkflowNotFoundError
+from .errors import WorkflowNotFoundError
 from .ports import (
     StepExecutorPort,
     WorkflowLogger,
@@ -38,7 +37,6 @@ from .ports import (
     WorkflowUnitOfWorkFactory,
 )
 
-_WORKFLOW_SUCCEEDED_TERMINAL_REASON = "STEP_SUCCEEDED"
 _WORKFLOW_BLOCKING_WAIT_STATES: frozenset[WorkflowState] = frozenset(
     {
         WorkflowState.AWAITING_CLARIFICATION,
@@ -97,6 +95,7 @@ class WorkflowStepService:
         metrics: WorkflowMetrics,
         config: WorkflowStepServiceConfig | None = None,
         worker_id: str | None = None,
+        tracer: TechnicalTracer | None = None,
     ) -> None:
         self._uow_factory = uow_factory
         self._executor = executor
@@ -106,6 +105,7 @@ class WorkflowStepService:
         self._metrics = metrics
         self._config = config or WorkflowStepServiceConfig()
         self._worker_id = worker_id or f"workflow-worker:{uuid4().hex[:12]}"
+        self._tracer = tracer if tracer is not None else NoOpTracer()
 
     @property
     def worker_id(self) -> str:
@@ -120,70 +120,108 @@ class WorkflowStepService:
             self._metrics.increment("workflow_step_executor_unavailable_total")
             self._logger.warning("workflow_step_executor_unavailable", lease_owner=self._worker_id)
             return False
-        claim_uow = self._uow_factory.create()
-        claim_uow.begin()
         now = self._clock.now()
-        try:
-            claim = claim_uow.find_claimable_step(now)
-            if claim is None:
-                claim_uow.rollback()
-                return False
-            run_id, step_id = claim
-            run = claim_uow.get_workflow(run_id, for_update=True)
-            if run is None:
-                claim_uow.rollback()
-                return False
-            if self._duration_exceeded(run, now):
-                self._escalate_duration(claim_uow, run, now)
-                claim_uow.commit()
-                return True
-            step = run.claim_step(WorkflowStepId(step_id), self._worker_id, now, self._config.lease_ttl_seconds)
-            lease_epoch = step.lease_epoch
-            attempt_number = step.attempt
-            request = StepExecutionRequest(
-                workflow_run_id=run.id.value,
-                step_id=step.id.value,
-                step_name=step.step_name.value,
-                attempt=attempt_number,
-                lease_epoch=lease_epoch,
-                correlation_id=run.correlation_id,
-                scope_id=run.scope_id,
-            )
-            claim_uow.save_workflow(run, created=False)
-            claim_uow.commit()
-            self._metrics.increment("workflow_steps_claimed_total")
-            self._logger.info(
-                "workflow_step_claimed",
-                workflow_run_id=str(run_id),
-                step_id=str(step_id),
-                step_name=request.step_name,
-                attempt=attempt_number,
-                lease_epoch=lease_epoch,
-                lease_owner=self._worker_id,
-            )
-        except Exception:
-            claim_uow.rollback()
-            raise
-
+        claimed = self._claim_next_step(now)
+        if isinstance(claimed, str):
+            return True
+        if claimed is None:
+            return False
+        run_id, step_id, lease_epoch, request = claimed
         stop_heartbeat = self._start_heartbeat(step_id, lease_epoch)
         started = time.perf_counter()
         executor = self._executor
         try:
-            try:
-                if executor is None:  # pragma: no cover - guarded by run_once
-                    raise RuntimeError("step executor unavailable")
-                result = executor.execute(request)
-            except Exception as exc:  # résultat normalisé : erreur transitoire
-                result = StepExecutionResult(
-                    outcome=StepExecutorOutcome.TRANSIENT_ERROR,
-                    error_code="executor_exception",
-                    error_message=type(exc).__name__,
-                )
+            with self._tracer.start_span(
+                "workflow.step.execute",
+                span_attributes(
+                    workflow_run_id=str(run_id),
+                    step_id=str(step_id),
+                    step_name=request.step_name,
+                    attempt=request.attempt,
+                    lease_epoch=lease_epoch,
+                    correlation_id=request.correlation_id,
+                ),
+            ) as span:
+                try:
+                    if executor is None:  # pragma: no cover - guarded by run_once
+                        raise RuntimeError("step executor unavailable")
+                    result = executor.execute(request)
+                except Exception as exc:  # résultat normalisé : erreur transitoire
+                    span.record_exception(exc)
+                    result = StepExecutionResult(
+                        outcome=StepExecutorOutcome.TRANSIENT_ERROR,
+                        error_code="executor_exception",
+                        error_message=type(exc).__name__,
+                    )
+                span.set_attribute("outcome", result.outcome.value)
+                if result.error_code is not None:
+                    span.set_attribute("error_code", result.error_code)
         finally:
             stop_heartbeat()
         self._metrics.observe_seconds("workflow_step_execution_seconds", time.perf_counter() - started)
         self._record_result(run_id, step_id, lease_epoch, result)
         return True
+
+    def _claim_next_step(self, now: datetime) -> tuple[UUID, UUID, int, StepExecutionRequest] | str | None:
+        for _ in range(10):
+            claim_uow = self._uow_factory.create()
+            claim_uow.begin()
+            try:
+                claim = claim_uow.find_claimable_step(now)
+                if claim is None:
+                    claim_uow.rollback()
+                    return None
+                run_id, step_id = claim
+                run = claim_uow.get_workflow(run_id, for_update=True)
+                if run is None:
+                    claim_uow.rollback()
+                    continue
+                if self._duration_exceeded(run, now):
+                    self._escalate_duration(claim_uow, run, now)
+                    claim_uow.commit()
+                    return "escalated"
+                if not claim_uow.lock_step(step_id, skip_locked=True):
+                    claim_uow.rollback()
+                    continue
+                try:
+                    candidate_step = run.find_step(WorkflowStepId(step_id))
+                except WorkflowNotFoundError:
+                    claim_uow.rollback()
+                    continue
+                if candidate_step.state is not StepState.PENDING or (
+                    candidate_step.next_attempt_at is not None and candidate_step.next_attempt_at > now
+                ):
+                    claim_uow.rollback()
+                    continue
+                step = run.claim_step(WorkflowStepId(step_id), self._worker_id, now, self._config.lease_ttl_seconds)
+                lease_epoch = step.lease_epoch
+                attempt_number = step.attempt
+                request = StepExecutionRequest(
+                    workflow_run_id=run.id.value,
+                    step_id=step.id.value,
+                    step_name=step.step_name.value,
+                    attempt=attempt_number,
+                    lease_epoch=lease_epoch,
+                    correlation_id=run.correlation_id,
+                    scope_id=run.scope_id,
+                )
+                claim_uow.save_workflow(run, created=False)
+                claim_uow.commit()
+                self._metrics.increment("workflow_steps_claimed_total")
+                self._logger.info(
+                    "workflow_step_claimed",
+                    workflow_run_id=str(run_id),
+                    step_id=str(step_id),
+                    step_name=request.step_name,
+                    attempt=attempt_number,
+                    lease_epoch=lease_epoch,
+                    lease_owner=self._worker_id,
+                )
+                return (run_id, step_id, lease_epoch, request)
+            except Exception:
+                claim_uow.rollback()
+                raise
+        return None
 
     def _record_result(
         self,
@@ -215,38 +253,6 @@ class WorkflowStepService:
                     outcome="SUCCEEDED",
                     executor_ref=result.executor_ref,
                 )
-                if run.state is WorkflowState.CREATING_PR:
-                    try:
-                        from_state = run.state
-                        run.transition(
-                            WorkflowState.COMPLETED,
-                            "StepSucceeded",
-                            now,
-                            reason_code=_WORKFLOW_SUCCEEDED_TERMINAL_REASON,
-                        )
-                        uow.save_workflow(run, created=False)
-                        self._append_workflow_transition(
-                            uow,
-                            run,
-                            from_state,
-                            "StepSucceeded",
-                            "workflow_step_worker",
-                            now,
-                            reason_code=_WORKFLOW_SUCCEEDED_TERMINAL_REASON,
-                        )
-                        self._emit_simple(
-                            uow,
-                            run,
-                            "WorkflowCompleted",
-                            now,
-                            {
-                                "previous_state": from_state.value,
-                                "state": run.state.value,
-                                "reason_code": _WORKFLOW_SUCCEEDED_TERMINAL_REASON,
-                            },
-                        )
-                    except InvalidTransitionError as exc:
-                        raise WorkflowConflictError("workflow completion transition rejected") from exc
                 self._confirm_fence(uow, step_id, lease_epoch)
                 uow.commit()
                 self._metrics.increment("workflow_steps_succeeded_total")
@@ -389,25 +395,37 @@ class WorkflowStepService:
         from_state = run.state
         target: WorkflowState
         event_type: str
-        try:
-            run.transition(WorkflowState.ESCALATED, "StepFailed", now, reason_code=reason_code)
-            target = WorkflowState.ESCALATED
-            event_type = "WorkflowEscalated"
-        except InvalidTransitionError:
-            run.transition(WorkflowState.FAILED, "StepFailed", now, reason_code=reason_code)
-            target = WorkflowState.FAILED
-            event_type = "WorkflowFailed"
-        uow.save_workflow(run, created=False)
-        self._append_workflow_transition(
-            uow, run, from_state, "StepFailed", "workflow_step_worker", now, reason_code=reason_code
-        )
-        self._emit_simple(
-            uow,
-            run,
-            event_type,
-            now,
-            {"previous_state": from_state.value, "state": target.value, "reason_code": reason_code},
-        )
+        with self._tracer.start_span(
+            "workflow.transition",
+            span_attributes(
+                workflow_run_id=str(run.id.value),
+                correlation_id=run.correlation_id,
+                from_state=from_state.value,
+                trigger="StepFailed",
+                reason_code=reason_code,
+            ),
+        ) as span:
+            try:
+                run.transition(WorkflowState.ESCALATED, "StepFailed", now, reason_code=reason_code)
+                target = WorkflowState.ESCALATED
+                event_type = "WorkflowEscalated"
+            except InvalidTransitionError:
+                run.transition(WorkflowState.FAILED, "StepFailed", now, reason_code=reason_code)
+                target = WorkflowState.FAILED
+                event_type = "WorkflowFailed"
+            uow.save_workflow(run, created=False)
+            self._append_workflow_transition(
+                uow, run, from_state, "StepFailed", "workflow_step_worker", now, reason_code=reason_code
+            )
+            self._emit_simple(
+                uow,
+                run,
+                event_type,
+                now,
+                {"previous_state": from_state.value, "state": target.value, "reason_code": reason_code},
+            )
+            span.set_attribute("to_state", target.value)
+            span.set_attribute("outcome", "applied")
 
     def _fail_workflow_on_permanent_step_error(
         self, uow: WorkflowUnitOfWork, run: WorkflowRun, now: datetime, error_code: str
@@ -415,25 +433,37 @@ class WorkflowStepService:
         from_state = run.state
         if is_terminal(from_state) or run.state is WorkflowState.ESCALATED:
             return
-        try:
-            run.transition(WorkflowState.FAILED, "StepFailed", now, reason_code=error_code)
-            target = WorkflowState.FAILED
-            event_type = "WorkflowFailed"
-        except InvalidTransitionError:
-            run.transition(WorkflowState.ESCALATED, "StepFailed", now, reason_code=error_code)
-            target = WorkflowState.ESCALATED
-            event_type = "WorkflowEscalated"
-        uow.save_workflow(run, created=False)
-        self._append_workflow_transition(
-            uow, run, from_state, "StepFailed", "workflow_step_worker", now, reason_code=error_code
-        )
-        self._emit_simple(
-            uow,
-            run,
-            event_type,
-            now,
-            {"previous_state": from_state.value, "state": target.value, "reason_code": error_code},
-        )
+        with self._tracer.start_span(
+            "workflow.transition",
+            span_attributes(
+                workflow_run_id=str(run.id.value),
+                correlation_id=run.correlation_id,
+                from_state=from_state.value,
+                trigger="StepFailed",
+                reason_code=error_code,
+            ),
+        ) as span:
+            try:
+                run.transition(WorkflowState.FAILED, "StepFailed", now, reason_code=error_code)
+                target = WorkflowState.FAILED
+                event_type = "WorkflowFailed"
+            except InvalidTransitionError:
+                run.transition(WorkflowState.ESCALATED, "StepFailed", now, reason_code=error_code)
+                target = WorkflowState.ESCALATED
+                event_type = "WorkflowEscalated"
+            uow.save_workflow(run, created=False)
+            self._append_workflow_transition(
+                uow, run, from_state, "StepFailed", "workflow_step_worker", now, reason_code=error_code
+            )
+            self._emit_simple(
+                uow,
+                run,
+                event_type,
+                now,
+                {"previous_state": from_state.value, "state": target.value, "reason_code": error_code},
+            )
+            span.set_attribute("to_state", target.value)
+            span.set_attribute("outcome", "applied")
 
     @staticmethod
     def _duration_exceeded(run: WorkflowRun, now: datetime) -> bool:
@@ -445,32 +475,44 @@ class WorkflowStepService:
     def _escalate_duration(self, uow: WorkflowUnitOfWork, run: WorkflowRun, now: datetime) -> None:
         from_state = run.state
         reason_code = "MAX_DURATION_EXCEEDED"
-        try:
-            run.transition(WorkflowState.ESCALATED, "MaxDurationExceeded", now, reason_code=reason_code)
-            event_type = "WorkflowEscalated"
-        except InvalidTransitionError:
-            run.transition(WorkflowState.FAILED, "MaxDurationExceeded", now, reason_code=reason_code)
-            event_type = "WorkflowFailed"
-        for step in run.steps:
-            if step.is_active:
-                step.cancel(now)
-        uow.save_workflow(run, created=False)
-        self._append_workflow_transition(
-            uow,
-            run,
-            from_state,
-            "MaxDurationExceeded",
-            "workflow_orchestrator",
-            now,
-            reason_code=reason_code,
-        )
-        self._emit_simple(
-            uow,
-            run,
-            event_type,
-            now,
-            {"previous_state": from_state.value, "state": run.state.value, "reason_code": reason_code},
-        )
+        with self._tracer.start_span(
+            "workflow.transition",
+            span_attributes(
+                workflow_run_id=str(run.id.value),
+                correlation_id=run.correlation_id,
+                from_state=from_state.value,
+                trigger="MaxDurationExceeded",
+                reason_code=reason_code,
+            ),
+        ) as span:
+            try:
+                run.transition(WorkflowState.ESCALATED, "MaxDurationExceeded", now, reason_code=reason_code)
+                event_type = "WorkflowEscalated"
+            except InvalidTransitionError:
+                run.transition(WorkflowState.FAILED, "MaxDurationExceeded", now, reason_code=reason_code)
+                event_type = "WorkflowFailed"
+            for step in run.steps:
+                if step.is_active:
+                    step.cancel(now)
+            uow.save_workflow(run, created=False)
+            self._append_workflow_transition(
+                uow,
+                run,
+                from_state,
+                "MaxDurationExceeded",
+                "workflow_orchestrator",
+                now,
+                reason_code=reason_code,
+            )
+            self._emit_simple(
+                uow,
+                run,
+                event_type,
+                now,
+                {"previous_state": from_state.value, "state": run.state.value, "reason_code": reason_code},
+            )
+            span.set_attribute("to_state", run.state.value)
+            span.set_attribute("outcome", "applied")
         self._metrics.increment("workflows_duration_exceeded_total")
         self._logger.warning(
             "workflow_duration_limit_exceeded",
@@ -590,7 +632,14 @@ class WorkflowStepService:
                 if run is None:
                     uow.rollback()
                     continue
-                step = run.find_step(WorkflowStepId(step_id))
+                if not uow.lock_step(step_id, skip_locked=True):
+                    uow.rollback()
+                    continue
+                try:
+                    step = run.find_step(WorkflowStepId(step_id))
+                except WorkflowNotFoundError:
+                    uow.rollback()
+                    continue
                 if (
                     step.state is not StepState.LEASED
                     or step.lease_owner is None
@@ -661,6 +710,8 @@ class WorkflowStepService:
                 active = run.active_step()
                 reason: str | None = None
                 if active is None:
+                    if self._awaiting_external_event(run):
+                        continue
                     reason = "missing_active_step"
                 elif active.state is StepState.PENDING:
                     due = active.next_attempt_at or active.created_at
@@ -687,6 +738,17 @@ class WorkflowStepService:
         return blocked
 
     # -------------------------------------------------------------- helpers
+
+    @staticmethod
+    def _awaiting_external_event(run: WorkflowRun) -> bool:
+        step_name = DEFAULT_ACTIVE_STEP_BY_STATE.get(run.state)
+        if step_name is None:
+            return False
+        matching = [step for step in run.steps if step.step_name.value == step_name]
+        if not matching:
+            return False
+        latest = max(matching, key=lambda step: (step.created_at, step.attempt, str(step.id.value)))
+        return latest.state is StepState.SUCCEEDED
 
     def _delay_for(self, run: WorkflowRun, step_id: UUID, attempt_number: int) -> float:
         rng = random.Random(f"{run.id.value}:{step_id}:{attempt_number}")
@@ -771,6 +833,3 @@ class WorkflowStepService:
                 occurred_at=now,
             )
         )
-
-
-_ = (CycleNumber, WorkflowRunId, TransientMessageError)

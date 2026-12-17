@@ -8,9 +8,11 @@ from uuid import UUID, uuid4
 
 import pytest
 
+from observability_support import RecordingTracer
 from specflow.event_delivery.adapters.observability import (
     InMemoryMetricsCollector,
     JsonDeliveryLogger,
+    OpenTelemetryTracer,
 )
 from specflow.event_delivery.adapters.subscriptions import StaticSubscriptionRegistry
 from specflow.event_delivery.application.contracts import (
@@ -27,8 +29,9 @@ from specflow.event_delivery.application.contracts import (
 )
 from specflow.event_delivery.application.inbox_worker import InboxWorker
 from specflow.event_delivery.application.maintenance import EventDeliveryMaintenanceService
-from specflow.event_delivery.application.ports import RecoveryReport, ReplayResult
+from specflow.event_delivery.application.ports import RecoveryReport, RelayFailureOutcome, ReplayResult
 from specflow.event_delivery.application.relay import OutboxRelay
+from specflow.shared.tracing import NoOpTracer, span_attributes
 from support import RecordingLogger
 
 NOW = datetime(2026, 12, 17, 15, 0, tzinfo=UTC)
@@ -142,7 +145,8 @@ class _FakeSource:
         self.published: list[UUID] = []
         self.fail_claim = False
 
-    def claim_one_unpublished(self, now: datetime) -> EventEnvelope | None:
+    def claim_one_unpublished(self, now: datetime, *, max_attempts: int | None = None) -> EventEnvelope | None:
+        _ = max_attempts
         if self.fail_claim:
             raise RuntimeError("claim failure")
         for envelope in self._envelopes:
@@ -155,15 +159,24 @@ class _FakeSource:
 
 
 class _FakeInbox:
-    def __init__(self, shared: dict[tuple[str, str, UUID], InboxMessage], *, fail: bool = False) -> None:
+    def __init__(
+        self,
+        shared: dict[tuple[str, str, UUID], InboxMessage],
+        *,
+        fail: bool = False,
+        fail_error: Exception | None = None,
+    ) -> None:
         self._shared = shared
         self.fail = fail
+        self.fail_error = fail_error
         self.calls = 0
 
     def insert_if_absent(
         self, consumer_name: str, envelope: EventEnvelope, max_attempts: int, received_at: datetime
     ) -> bool:
         self.calls += 1
+        if self.fail_error is not None:
+            raise self.fail_error
         if self.fail:
             raise RuntimeError("inbox insert failure")
         key = (consumer_name, envelope.source_module, envelope.event_id)
@@ -174,13 +187,27 @@ class _FakeInbox:
 
 
 class _FakeRelayFactory:
-    def __init__(self, sources: list[_FakeSource], *, inbox_fail: bool = False) -> None:
+    def __init__(
+        self,
+        sources: list[_FakeSource],
+        *,
+        inbox_fail: bool = False,
+        inbox_error: Exception | None = None,
+        max_attempts: int = 5,
+        permanent: bool = False,
+    ) -> None:
         self.sources = sources
         self.inbox_fail = inbox_fail
+        self.inbox_error = inbox_error
+        self.max_attempts = max_attempts
+        self.permanent = permanent
         self.inbox_rows: dict[tuple[str, str, UUID], InboxMessage] = {}
-        self.relay_failures: list[tuple[str, UUID]] = []
+        self.relay_failures: list[tuple[str, UUID, bool]] = []
+        self.dead_letter_calls: list[tuple[UUID, int, str]] = []
         self.commits = 0
         self.rollbacks = 0
+        self.attempt_counts: dict[tuple[str, UUID], int] = {}
+        self.not_due: set[UUID] = set()
 
     def create(self) -> Any:
         factory = self
@@ -188,23 +215,71 @@ class _FakeRelayFactory:
         class _UoW:
             def begin(self) -> None:
                 self.sources = factory.sources
-                self.inbox = _FakeInbox(factory.inbox_rows, fail=factory.inbox_fail)
-                self._failure_recorded: list[tuple[str, UUID]] = []
+                self.inbox = _FakeInbox(
+                    factory.inbox_rows,
+                    fail=factory.inbox_fail,
+                    fail_error=factory.inbox_error,
+                )
+                self._failure_recorded: list[tuple[str, UUID, bool]] = []
+                self._dead_letter_calls: list[tuple[UUID, int, str]] = []
 
             def commit(self) -> None:
                 factory.commits += 1
                 factory.relay_failures.extend(self._failure_recorded)
+                factory.dead_letter_calls.extend(self._dead_letter_calls)
 
             def rollback(self) -> None:
                 factory.rollbacks += 1
 
             def record_relay_failure(
-                self, source_module: str, event_id: UUID, now: datetime, max_attempts: int
-            ) -> None:
-                self._failure_recorded.append((source_module, event_id))
+                self,
+                source_module: str,
+                event_id: UUID,
+                now: datetime,
+                max_attempts: int,
+                *,
+                permanent: bool = False,
+            ) -> RelayFailureOutcome:
+                self._failure_recorded.append((source_module, event_id, permanent))
+                attempts = factory.attempt_counts.get((source_module, event_id), 0) + 1
+                factory.attempt_counts[(source_module, event_id)] = attempts
+                exhausted = permanent or attempts >= max_attempts
+                if permanent:
+                    error_code = "RELAY_PERMANENT_ERROR"
+                elif exhausted:
+                    error_code = "RELAY_RETRIES_EXHAUSTED"
+                else:
+                    error_code = "RELAY_FAILURE"
+                return RelayFailureOutcome(
+                    attempts=attempts,
+                    exhausted=exhausted,
+                    next_attempt_at=now,
+                    error_code=error_code,
+                )
 
-            def relay_attempt_is_due(self, source_module: str, event_id: UUID, now: datetime) -> bool:
-                return True
+            def relay_attempt_is_due(
+                self,
+                source_module: str,
+                event_id: UUID,
+                now: datetime,
+                max_attempts: int | None = None,
+            ) -> bool:
+                _ = (source_module, now, max_attempts)
+                return event_id not in factory.not_due
+
+            def dead_letter_relay_event(
+                self,
+                envelope: EventEnvelope,
+                subscriptions: Any,
+                failure_code: str,
+                failure_message: str,
+                attempts: int,
+                now: datetime,
+            ) -> int:
+                _ = (failure_message, now)
+                count = len(subscriptions)
+                self._dead_letter_calls.append((envelope.event_id, attempts, failure_code))
+                return count
 
         return _UoW()
 
@@ -268,7 +343,8 @@ def test_relay_failure_rolls_back_and_records_failure() -> None:
     assert stats.published == 0
     assert source.published == []
     assert factory.rollbacks >= 1
-    assert factory.relay_failures == [("github_integration", event.event_id)]
+    assert factory.relay_failures == [("github_integration", event.event_id, False)]
+    assert stats.dead_lettered == 0
 
 
 class _WorkerStore:
@@ -330,7 +406,12 @@ class _Handler:
         self.marks.append((message.id, lease.owner, lease.epoch, NOW))
 
 
-def _worker(store: _WorkerStore, handler: _Handler, metrics: InMemoryMetricsCollector | None = None) -> InboxWorker:
+def _worker(
+    store: _WorkerStore,
+    handler: _Handler,
+    metrics: InMemoryMetricsCollector | None = None,
+    tracer: RecordingTracer | None = None,
+) -> InboxWorker:
     return InboxWorker(
         store=store,
         handler=handler,
@@ -340,6 +421,7 @@ def _worker(store: _WorkerStore, handler: _Handler, metrics: InMemoryMetricsColl
         logger=RecordingLogger(),  # type: ignore[arg-type]
         metrics=metrics or InMemoryMetricsCollector(),
         rng=random.Random(1),
+        tracer=tracer,
     )
 
 
@@ -417,6 +499,7 @@ class _StatsProvider:
 class _MaintenanceStore:
     def __init__(self) -> None:
         self.replayed: list[tuple[UUID, str, str, datetime]] = []
+        self.rejected: list[tuple[UUID, str, str, str, datetime]] = []
         self.recovery_calls = 0
 
     def recover_expired_leases(self, now: datetime, retry_policy: RetryPolicy, rng: random.Random) -> RecoveryReport:
@@ -431,6 +514,16 @@ class _MaintenanceStore:
 
     def count_exhausted_relay_attempts(self, max_attempts: int) -> int:
         return 5
+
+    def record_replay_rejected(
+        self,
+        dead_letter_id: UUID,
+        actor_id: str,
+        idempotency_key: str,
+        reason_code: str,
+        now: datetime,
+    ) -> None:
+        self.rejected.append((dead_letter_id, actor_id, idempotency_key, reason_code, now))
 
     def replay_dead_letter(
         self, dead_letter_id: UUID, actor_id: str, idempotency_key: str, now: datetime
@@ -491,6 +584,7 @@ def test_maintenance_recovery_reconcile_alerts_and_replay_authorization() -> Non
         idempotency_key="replay-1",
         now=NOW,
     )
+    assert store.rejected == [(dead_id, "agent-1", "replay-1", "unauthorized_actor", NOW)]
     assert result.replayed is True
     assert store.replayed == [(dead_id, "operator-1", "replay-1", NOW)]
     assert metrics.counter("dead_letters_replayed_total") == 1
@@ -506,3 +600,122 @@ def test_json_logger_redacts_sensitive_fields(caplog: pytest.LogCaptureFixture) 
     assert '"token": "[REDACTED]"' in message
     assert '"correlation_id": "corr"' in message
     assert "abc" not in message
+
+
+def test_relay_respects_backoff_before_claiming_and_marks_span() -> None:
+    event = _envelope()
+    source = _FakeSource([event])
+    factory = _FakeRelayFactory([source])
+    factory.not_due.add(event.event_id)
+    registry = StaticSubscriptionRegistry({("github_integration", "WorkflowRequested"): (Subscription("workflow"),)})
+    tracer = RecordingTracer()
+    relay = OutboxRelay(
+        uow_factory=factory,
+        subscriptions=registry,
+        clock=_FixedClock(),
+        logger=RecordingLogger(),  # type: ignore[arg-type]
+        metrics=InMemoryMetricsCollector(),
+        tracer=tracer,
+    )
+    stats = relay.run_once()
+    assert stats.published == 0
+    assert stats.backoff_skipped == 1
+    assert source.published == []
+    backoff_span = tracer.spans("event.relay")[0]
+    assert backoff_span.attributes["outcome"] == "backoff_skipped"
+    assert backoff_span.attributes["correlation_id"] == "corr-1"
+    assert backoff_span.attributes["event_id"] == str(event.event_id)
+    factory.not_due.clear()
+    tracer2 = RecordingTracer()
+    relay2 = OutboxRelay(
+        uow_factory=factory,
+        subscriptions=registry,
+        clock=_FixedClock(),
+        logger=RecordingLogger(),  # type: ignore[arg-type]
+        metrics=InMemoryMetricsCollector(),
+        tracer=tracer2,
+    )
+    stats2 = relay2.run_once()
+    assert stats2.published == 1
+    assert tracer2.spans("event.relay")[0].attributes["outcome"] == "published"
+
+
+def test_relay_exhaustion_and_permanent_errors_dead_letter_and_stop_retrying() -> None:
+    event = _envelope()
+    source = _FakeSource([event])
+    factory = _FakeRelayFactory([source], inbox_fail=True, max_attempts=2)
+    registry = StaticSubscriptionRegistry({("github_integration", "WorkflowRequested"): (Subscription("workflow"),)})
+    metrics = InMemoryMetricsCollector()
+    relay = OutboxRelay(
+        uow_factory=factory,
+        subscriptions=registry,
+        clock=_FixedClock(),
+        logger=RecordingLogger(),  # type: ignore[arg-type]
+        metrics=metrics,
+        relay_retry_policy=RetryPolicy(max_attempts=2),
+    )
+    first = relay.run_once()
+    assert first.failures == 1 and first.dead_lettered == 0
+    assert factory.dead_letter_calls == []
+    assert factory.relay_failures == [("github_integration", event.event_id, False)]
+    second = relay.run_once()
+    assert second.failures == 1 and second.dead_lettered == 1
+    assert factory.dead_letter_calls == [(event.event_id, 2, "RELAY_RETRIES_EXHAUSTED")]
+    assert event.event_id in source.published
+    assert metrics.counter("outbox_relay_dead_lettered_total") == 1
+    third = relay.run_once()
+    assert third.published == 0 and third.failures == 0
+
+    permanent_event = _envelope()
+    source2 = _FakeSource([permanent_event])
+    factory2 = _FakeRelayFactory(
+        [source2],
+        inbox_error=PermanentMessageError("poison"),
+        max_attempts=5,
+    )
+    relay2 = OutboxRelay(
+        uow_factory=factory2,
+        subscriptions=registry,
+        clock=_FixedClock(),
+        logger=RecordingLogger(),  # type: ignore[arg-type]
+        metrics=InMemoryMetricsCollector(),
+        relay_retry_policy=RetryPolicy(max_attempts=5),
+    )
+    stats2 = relay2.run_once()
+    assert stats2.failures == 1 and stats2.dead_lettered == 1
+    assert factory2.dead_letter_calls == [(permanent_event.event_id, 1, "RELAY_PERMANENT_ERROR")]
+    assert factory2.relay_failures == [("github_integration", permanent_event.event_id, True)]
+    assert permanent_event.event_id in source2.published
+
+
+def test_inbox_worker_emits_open_telemetry_spans_with_correlation() -> None:
+    message = _inbox_message()
+    store = _WorkerStore(message)
+    handler = _Handler()
+    tracer = RecordingTracer()
+    assert _worker(store, handler, tracer=tracer).run_once() is True
+    claim_span = tracer.spans("event.inbox.claim")[0]
+    assert claim_span.attributes["outcome"] == "claimed"
+    assert claim_span.attributes["event_id"] == str(message.envelope.event_id)
+    assert claim_span.attributes["correlation_id"] == "corr-1"
+    assert claim_span.attributes["lease_epoch"] == 1
+    consume_span = tracer.spans("event.consume")[0]
+    assert consume_span.attributes["outcome"] == "processed"
+    assert consume_span.attributes["correlation_id"] == "corr-1"
+    assert consume_span.attributes["lease_epoch"] == 1
+    assert consume_span.attributes["event_id"] == str(message.envelope.event_id)
+    assert all(record.exited for record in tracer.records)
+
+
+def test_opentelemetry_tracer_is_wired_as_minimal_technical_span() -> None:
+    tracer = OpenTelemetryTracer("specflow.test.technical")
+    attributes = span_attributes(
+        correlation_id="corr-otel",
+        event_id="event-otel",
+        workflow_run_id="run-otel",
+        lease_epoch=2,
+    )
+    with tracer.start_span("event.relay", attributes) as span:
+        span.set_attribute("outcome", "published")
+    with NoOpTracer().start_span("event.consume", span_attributes(lease_epoch=1)) as span:
+        span.set_attribute("outcome", "processed")

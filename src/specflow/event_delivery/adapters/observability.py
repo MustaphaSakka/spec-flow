@@ -2,8 +2,16 @@ from __future__ import annotations
 
 import json
 import logging
+from collections.abc import Iterator, Mapping
+from contextlib import contextmanager
 from datetime import UTC, datetime
 from typing import Any
+
+from opentelemetry import trace as otel_trace
+from opentelemetry.trace import Span as OtelSpan
+from opentelemetry.trace import Tracer as OtelTracer
+
+from ...shared.tracing import SpanAttributeValue, SpanHandle
 
 _SENSITIVE_KEY_PARTS = (
     "secret",
@@ -73,3 +81,35 @@ class InMemoryMetricsCollector:
 
     def counter(self, name: str) -> int:
         return self._counters.get(name, 0)
+
+
+class _OtelSpanHandle:
+    def __init__(self, span: OtelSpan) -> None:
+        self._span = span
+
+    def set_attribute(self, key: str, value: SpanAttributeValue) -> None:
+        self._span.set_attribute(key, value)
+
+    def record_exception(self, exception: BaseException) -> None:
+        self._span.record_exception(exception)
+
+
+class OpenTelemetryTracer:
+    """Tracer technique OpenTelemetry (séparé de l'observabilité IA/Langfuse)."""
+
+    def __init__(self, name: str = "specflow") -> None:
+        self._tracer: OtelTracer = otel_trace.get_tracer(name)
+
+    @contextmanager
+    def start_span(
+        self,
+        name: str,
+        attributes: Mapping[str, SpanAttributeValue] | None = None,
+    ) -> Iterator[SpanHandle]:
+        span_attributes = dict(attributes) if attributes is not None else None
+        with self._tracer.start_as_current_span(
+            name,
+            attributes=span_attributes,
+            record_exception=True,
+        ) as span:
+            yield _OtelSpanHandle(span)
