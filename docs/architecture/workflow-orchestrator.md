@@ -34,23 +34,31 @@ Les 17 états et transitions de référence restent ceux de [`docs/workflows/sta
 | `WorkflowRequested.v1` | — (création) | `RECEIVED` → `ANALYZING` ; étape `analyze` planifiée |
 | `ArtifactValidated` / `ArtifactApproved` | `AWAITING_*` compatible | Transition vers l'état suivant prévu si artefact du scope correspond et gardes satisfaites |
 | `ArtifactSuperseded` / `ArtifactBecameStale` / `ApprovalBindingInvalidated` | workflow actif dépendant de l'artefact | `ESCALATED` avec motif normalisé (pas de poursuite silencieuse) |
-| `ApprovalGranted` (cible `WORKFLOW_GATE`) | gate correspondante en attente | Transition de reprise prévue |
-| `ApprovalRejected` | gate correspondante en attente | Transition de révision prévue (SPEC→SPECIFYING, PLAN→PLANNING, PR→IMPLEMENTING/PLANNING selon contexte) |
-| `ApprovalExpired` / `ApprovalRevoked` | gate correspondante en attente ou approuvée | `ESCALATED` |
+| `ApprovalGranted` (Human Approval, cible `WORKFLOW_GATE`) | gate correspondante en attente | Transition de reprise prévue |
+| `ApprovalRejected` (Human Approval, cibles `WORKFLOW_GATE` ou `ARTIFACT`) | gate correspondante en attente | Transition de révision prévue (SPEC→SPECIFYING, PLAN→PLANNING, PR→IMPLEMENTING/PLANNING selon contexte) ; pour `ARTIFACT`, résolution du scope |
+| `ApprovalExpired` / `ApprovalRevoked` (Human Approval, cibles `WORKFLOW_GATE` ou `ARTIFACT`) | gate correspondante en attente ou artifact requis | `ESCALATED` |
+| `ApprovalBindingInvalidated` (M2, statut `EXPIRED` ou `REVOKED`) | artifact requis par un workflow actif | `ESCALATED` |
 | `StepExecutor` résultat normalisé | étape `LEASED` | Le port ne modifie pas l'état ; l'orchestrateur applique la transition/garde |
 | `CancelWorkflow` | état non terminal | `CANCELLED` au point sûr, aucune nouvelle étape |
 | `RerunWorkflow` | état terminal, aucun actif | Nouveau `WorkflowRun` `RECEIVED` cycle+1 |
 
-Garde générique : l'événement doit être corrélé au bon `WorkflowRun` (scope/artifact resolver pour M2, `workflow_run_id` pour `WORKFLOW_GATE`), correspondre à l'état courant et être idempotent ; un événement inattendu est journalisé et ignoré.
+Garde générique : l'événement doit être corrélé au bon `WorkflowRun` (cache `artifact_id → scope_id` pour les événements M2 sans scope, `scope_id` direct sinon, `workflow_run_id` pour `WORKFLOW_GATE`), correspondre à l'état courant et être idempotent ; un événement inattendu est journalisé et ignoré.
+
+### Résolution de corrélation M2 et coût
+
+- Si le payload M2 contient `scope_id` (`ArtifactVersionCreated`, `ExternalReferenceLinked`), il est utilisé directement : **0 requête**.
+- Sinon `artifact_id → scope_id` est résolu par `GetArtifact` (port de lecture publié M2) puis stocké dans `workflow.artifact_scope_index` (mapping immuable). Coût : **au plus une requête par artefact**, pas par événement ; lookup local `scope_id → WorkflowRun` via index.
+- Échec transitoire du SDD → retry inbox ; artefact inconnu/inexistant → erreur permanente/DLQ + alerte (ne devrait pas arriver car l'événement et l'artefact sont commités ensemble).
+- Les événements M3 émis par le workflow portent `correlation_id` et `causation_id` pour éviter toute résolution en aval.
 
 ## 5. Étapes, leases, timeouts et reprises
 
 ```mermaid
 stateDiagram-v2
     [*] --> PENDING: transition planifie l'étape
-    PENDING --> LEASED: claim worker (FOR UPDATE SKIP LOCKED)\nlease_owner + lease_expires_at
-    LEASED --> LEASED: heartbeat (extend lease)
-    LEASED --> SUCCEEDED: résultat normalisé (fencing OK)\n+ tentative enregistrée
+    PENDING --> LEASED: claim worker (FOR UPDATE SKIP LOCKED)\nlease_owner + lease_epoch++ + lease_expires_at
+    LEASED --> LEASED: heartbeat (extend lease_expires_at)
+    LEASED --> SUCCEEDED: résultat normalisé\n+ fencing lease_owner & lease_epoch OK\n+ tentative enregistrée
     LEASED --> FAILED: erreur permanente / timeout\nou tentatives épuisées
     LEASED --> PENDING: erreur transitoire / lease expiré\nnext_attempt_at (backoff+jitter)
     PENDING --> CANCELLED: annulation
@@ -60,7 +68,7 @@ stateDiagram-v2
     CANCELLED --> [*]
 ```
 
-- Un worker réclame une étape avec `FOR UPDATE SKIP LOCKED`, obtient un lease, envoie des heartbeats et confirme avec fencing ; la tentative est persistée même en échec.
+- Un worker réclame une étape avec `FOR UPDATE SKIP LOCKED`, obtient un lease portant un `lease_epoch` monotone, envoie des heartbeats et confirme le résultat dans la transaction de transition par une mise à jour conditionnelle vérifiant `lease_owner` et `lease_epoch` (dernière instruction avant commit) ; si le fencing échoue, la transaction entière est annulée et le résultat n'est pas enregistré. La tentative est historisée même en échec.
 - Timeouts configurables par tentative/étape/workflow ; dépassement → retry ou escalade/échec selon politique.
 - Échec transitoire → retry backoff+jitter borné ; erreur permanente ou tentatives épuisées → `FAILED` ou `ESCALATED` (raison normalisée).
 - Reprise après crash : les leases expirés sont récupérés, aucune dépendance à la mémoire de processus ; réconciliation détecte les workflows actifs bloqués et alerte/escalade selon politique.
@@ -80,6 +88,11 @@ stateDiagram-v2
 
 `workflow_runs` (colonnes §2 + index/contraintes uniques partielles), `workflow_steps`, `step_attempts`, `workflow_commands` (idempotence), `workflow_events` append-only, `outbox_events` (mêmes colonnes que M1/M2), audit via `AuditSink`/événements. Aucune table des autres modules.
 
-## 9. Observabilité et tests attendus
+## 9. Découpage M3.1 / M3.2 et testabilité
+
+- **M3.1** = Event Delivery + Workflow Orchestrator. Entièrement testable **sans Human Approval réel** : moteur M2 réel (commandes/requêtes existantes, `InMemoryApprovalGateway` de test), `StepExecutor` stub déterministe, événements `Approval*` synthétiques injectés via l'outbox de test dans l'inbox, aucun code `human_approval`. Les scénarios d'expiration/révocation sont simulés par ces événements/stubs ; le pont M2 réel est couvert en M3.2.
+- **M3.2** = Human Approval + adaptateurs/ponts. N'altère pas les responsabilités : M2 reste propriétaire des artefacts/liaisons (seule extension additive `ExpireApprovalBinding`, ADR-0024, soumise à validation), Human Approval des demandes/décisions, Workflow de l'état. Prérequis M3.2 : décision ADR-0024 (ou repli) + OQ-04/OQ-05.
+
+## 10. Observabilité et tests attendus
 
 Logs/traces (`workflow.transition`, `workflow.step.execute`) avec `workflow_run_id`, `step_name`, `attempt`, `correlation_id`, états source/cible, cause ; métriques d'états actifs, durée, escalades, retries, workflows bloqués ; alertes sur workflows actifs sans progression > seuil. Tests : domaine/transitions/refus, idempotence intake/événements, concurrence/optimistic locking, unicité active, étapes/leases/timeouts, scénarios de panne 1–10, relance, outbox, architecture.

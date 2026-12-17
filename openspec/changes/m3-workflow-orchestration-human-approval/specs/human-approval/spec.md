@@ -137,7 +137,7 @@ Un adaptateur d'intégration SHALL implémenter le port `ApprovalGateway` expos�
 - **THEN** les signatures et les comportements des commandes M2 existantes ne sont pas modifiés et l'adaptateur réside côté composition/infrastructure
 
 ### Requirement: Pont des décisions, expirations et révocations vers le SDD Engine
-Les événements `ApprovalGranted`, `ApprovalRejected`, `ApprovalExpired` et `ApprovalRevoked` destinés à une cible `ARTIFACT` SHALL être consommés par un pont d'intégration idempotent qui invoque les commandes applicatives existantes du SDD Engine (`ApplyApprovalDecision`, `RevokeApproval`) avec un acteur système, en résolvant l'identifiant de version via les requêtes publiées du SDD Engine.
+Les événements `ApprovalGranted`, `ApprovalRejected`, `ApprovalExpired` et `ApprovalRevoked` ciblant `ARTIFACT` SHALL être consommés par un pont idempotent invoquant les commandes M2 (`ApplyApprovalDecision`, `RevokeApproval`, et l'extension additive `ExpireApprovalBinding` pour une expiration post-approbation), avec acteur `SYSTEM` et résolution de version via `GetArtifact`.
 
 #### Scenario: Décision transmise au SDD Engine
 - **WHEN** un événement `ApprovalGranted` pour un artefact est traité par le pont
@@ -149,7 +149,15 @@ Les événements `ApprovalGranted`, `ApprovalRejected`, `ApprovalExpired` et `Ap
 
 #### Scenario: Révocation après approbation
 - **WHEN** un événement `ApprovalRevoked` concerne une approbation d'artefact déjà enregistrée
-- **THEN** le pont invoque la commande de révocation existante du SDD Engine, qui émet l'invalidation, sans modifier le contrat M2
+- **THEN** le pont invoque la commande de révocation existante du SDD Engine, qui émet l'invalidation avec le statut `REVOKED`
+
+#### Scenario: Expiration après approbation
+- **WHEN** un événement `ApprovalExpired` concerne une approbation d'artefact déjà enregistrée
+- **THEN** le pont invoque l'extension additive `ExpireApprovalBinding` qui passe la liaison à `EXPIRED` et émet `ApprovalBindingInvalidated` avec le statut `EXPIRED`, jamais `REVOKED`
+
+#### Scenario: Expiration avant décision
+- **WHEN** un événement `ApprovalExpired` concerne une demande restée `PENDING` sans liaison M2
+- **THEN** le pont n'invoque aucune commande SDD et l'orchestrateur traite l'expiration de la porte concernée
 
 #### Scenario: Échec du pont
 - **WHEN** le SDD Engine est indisponible lors du traitement d'un événement d'approbation

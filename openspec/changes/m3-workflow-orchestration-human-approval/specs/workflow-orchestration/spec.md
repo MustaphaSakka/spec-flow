@@ -74,7 +74,7 @@ Chaque étape de workflow SHALL être persistée avec un état explicite (`PENDI
 - **THEN** une nouvelle tentative avec un numéro distinct et la même étape est enregistrée sans écraser l'historique des tentatives
 
 ### Requirement: Leases, heartbeat et timeouts des étapes
-Le worker d'exécution SHALL réclamer une étape avec un lease identifié et une échéance, renouveler le lease pendant l'exécution et libérer ou expirer le lease en cas de timeout ; au plus un worker MUST détenir un lease actif pour une étape.
+Le worker d'exécution SHALL réclamer une étape avec un lease identifié par un jeton de fencing monotone (`leaseEpoch`), un propriétaire et une échéance, renouveler le lease pendant l'exécution et libérer ou expirer le lease en cas de timeout ; la confirmation d'un résultat MUST vérifier le fencing et au plus un worker MUST détenir un lease actif.
 
 #### Scenario: Expiration de lease
 - **WHEN** un worker s'arrête pendant l'exécution et son lease expire
@@ -87,6 +87,10 @@ Le worker d'exécution SHALL réclamer une étape avec un lease identifié et un
 #### Scenario: Worker concurrent
 - **WHEN** deux workers tentent de réclamer la même étape
 - **THEN** un seul lease est accordé et l'autre worker ne l'exécute pas
+
+#### Scenario: Résultat d'un worker expiré
+- **WHEN** un worker dont le lease a été repris avec un `leaseEpoch` supérieur tente de confirmer le résultat de son étape
+- **THEN** la confirmation échoue au contrôle de fencing, la transaction est annulée et le résultat n'est pas enregistré
 
 ### Requirement: Gestion des erreurs et reprise des étapes
 L'orchestrateur SHALL classifier les échecs d'étape en transitoires ou permanents, appliquer un nombre maximal de tentatives avec backoff et jitter aux erreurs transitoires, et diriger les erreurs permanentes ou tentatives épuisées vers `FAILED` ou `ESCALATED` selon la politique.
@@ -180,6 +184,21 @@ L'orchestrateur SHALL faire respecter des limites configurables de nombre d'éta
 #### Scenario: Durée maximale dépassée
 - **WHEN** un workflow actif dépasse sa durée maximale configurée
 - **THEN** il est escaladé ou échoue selon la politique et une alerte est émise
+
+### Requirement: Résolution et cache de corrélation des événements M2
+L'orchestrateur SHALL corréler un événement M2 dépourvu de `scope_id` en résolvant `artifact_id → scope_id` via un port de lecture publié du SDD Engine, puis `scope_id → WorkflowRun` ; le mapping `artifact_id → scope_id` étant immuable, il MUST être mis en cache localement afin de limiter la résolution à une requête par artefact.
+
+#### Scenario: Événement M2 avec scope explicite
+- **WHEN** un événement M2 contient déjà `scope_id` (ex. `ArtifactVersionCreated`, `ExternalReferenceLinked`)
+- **THEN** l'orchestrateur l'utilise directement sans appel de résolution
+
+#### Scenario: Résolution unique par artefact
+- **WHEN** plusieurs événements M2 concernent le même `artifact_id` sans `scope_id`
+- **THEN** le port de lecture SDD n'est appelé qu'une fois pour cet artefact et les événements suivants utilisent le cache local immuable
+
+#### Scenario: Résolution impossible
+- **WHEN** le port de lecture SDD est temporairement indisponible ou ne trouve pas l'artefact
+- **THEN** l'événement est retenté ou isolé en Dead Letter Queue selon la classification, sans transition de workflow inventée
 
 ### Requirement: Audit et observabilité de l'orchestration
 L'orchestrateur SHALL tracer chaque transition, commande, tentative d'étape, reprise et décision d'escalade via des logs structurés, des traces OpenTelemetry et un audit append-only corrélé par `workflowRunId`, sans journaliser de secret.

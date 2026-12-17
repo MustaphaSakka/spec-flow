@@ -13,9 +13,9 @@ M2 expose un port `ApprovalGateway` et un adaptateur en mémoire pour tests ; au
 - Cibles typées : `ARTIFACT` (`ArtifactRef` exact + hash + `schemaVersion` + scope) ou `WORKFLOW_GATE` (`workflowRunId`, clé de porte, hash du contexte) ; demande contextualisée avec demandeur, politique versionnée, échéance, corrélation, clé d'idempotence.
 - Cycle `PENDING → APPROVED | REJECTED | EXPIRED | REVOKED` ; `APPROVED → EXPIRED | REVOKED` ; décisions uniques et conditionnelles au statut ; `four-eyes` et autorisations via un port de politique versionné ; identité via `IdentityProviderPort` (OQ-04/OQ-05 non tranchées, adaptateurs de configuration/test en M3), aucun secret stocké, fail-closed.
 - Expiration idempotente planifiée (`ExpireDueApprovals`) et révocation humaine autorisée/motivée ; événements `ApprovalRequested`, `ApprovalGranted`, `ApprovalRejected`, `ApprovalExpired`, `ApprovalRevoked` dans l'outbox du module.
-- **Intégration SDD sans couplage** : adaptateur d'infrastructure implémentant `ApprovalGateway` (appelle les services applicatifs Human Approval) ; pont événementiel idempotent consommant les décisions/expirations/révocations ciblant `ARTIFACT` et invoquant les commandes M2 existantes (`ApplyApprovalDecision`, `RevokeApproval`) avec acteur `SYSTEM` et résolution de `artifact_version_id` via `GetArtifact`. Les contrats M2 restent inchangés.
+- **Intégration SDD sans couplage** : adaptateur d'infrastructure implémentant `ApprovalGateway` (appelle les services applicatifs Human Approval) ; pont événementiel idempotent consommant les décisions/expirations/révocations ciblant `ARTIFACT` et invoquant les commandes M2 (`ApplyApprovalDecision` pour décision, `RevokeApproval` pour révocation, et **`ExpireApprovalBinding`** pour expiration post-approbation — extension additive M2 proposée dans ADR-0024, soumise à validation explicite) avec acteur `SYSTEM` et résolution de `artifact_version_id` via `GetArtifact`. Les commandes et contrats M2 existants restent inchangés ; l'expiration avant décision n'appelle pas M2 (aucune liaison).
 - **Intégration Workflow** : les gates de workflow passent par des cibles `WORKFLOW_GATE` ; l'approbation d'un artefact reste un événement SDD consommé par le workflow ; Human Approval ne modifie jamais l'état d'un workflow ni d'un artefact.
-- Limitation documentée : M2 n'offrant pas de commande d'expiration post-approbation, le pont propage `ApprovalExpired` après approbation via `RevokeApproval` (statut M2 `REVOKED`, motif `approval_expired`).
+- Revue M3 : l'utilisation initiale de `RevokeApproval` pour `ApprovalExpired` produisait un statut `REVOKED` sémantiquement faux ; elle est remplacée par l'extension additive `ExpireApprovalBinding` (ADR-0024). Si cette extension est refusée, la solution de repli est documentée dans ADR-0024 (liaison `VALID` à échéance dépassée + consommation directe de `ApprovalExpired` par le workflow, sans faux `REVOKED`).
 
 ## Alternatives considérées
 
@@ -27,9 +27,9 @@ M2 expose un port `ApprovalGateway` et un adaptateur en mémoire pour tests ; au
 
 ## Conséquences
 
-**Positives** : séparation nette des trois états, décisions historisées/auditables, politiques et identité remplaçables, aucune modification M2, intégration testable par ports/fakes.
+**Positives** : séparation nette des trois états, décisions historisées/auditables, politiques et identité remplaçables, intégration testable par ports/fakes, sémantique d'expiration exacte via l'extension additive ADR-0024.
 
-**Négatives / risques** : adaptation en deux sens (gateway + pont) à maintenir et tester contre les boucles ; expiration post-approbation approximée en `REVOKED` côté M2 ; dépendance à OQ-04/OQ-05 pour la production ; pas d'UI/API en M3.
+**Négatives / risques** : adaptation en deux sens (gateway + pont) à maintenir et tester contre les boucles ; l'extension additive M2 `ExpireApprovalBinding` (ADR-0024) doit être explicitement validée et implémentée avant M3.2 ; dépendance à OQ-04/OQ-05 pour la production ; pas d'UI/API en M3.
 
 ## Références
 

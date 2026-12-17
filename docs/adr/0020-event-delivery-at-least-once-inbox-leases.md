@@ -12,10 +12,10 @@ M1 et M2 écrivent leurs événements dans des tables `outbox_events` propres à
 - **Garantie at-least-once**, jamais exactly-once ; idempotence des effets métier garantie par contraintes uniques, clés d'idempotence et transitions conditionnelles.
 - **Module support `event_delivery`** (schéma `eventing`) :
   - enveloppe normalisée `EventEnvelope.v1` produite par des adaptateurs `OutboxSourcePort` propres à chaque producteur (M1 lit `github_integration.outbox_events`, M2 lit uniquement `specification.outbox_events`) ;
-  - **transaction de remise** : insertion idempotente dans `eventing.inbox_messages` pour chaque consommateur abonné et marquage `published_at` de l'outbox producteur dans une même transaction PostgreSQL ;
+  - **transaction de remise** : dans une seule transaction PostgreSQL (connexion partagée par adaptateurs, aucun commit autonome du producteur), insertion idempotente dans `eventing.inbox_messages` pour chaque consommateur abonné et marquage `published_at` de l'outbox producteur ; crash avant commit → aucune écriture partielle, crash après commit → inbox et `published_at` visibles ensemble ;
   - **inbox centrale** unique par `(consumer_name, source_module, source_event_id)` avec statut, tentatives, échéance, lease ; accès via `InboxPort` uniquement ;
   - **transaction de traitement** : effets métier du consommateur + événements de sortie + passage `PROCESSED` conditionné au lease dans une même transaction PostgreSQL ;
-  - **leases avec fencing** (`FOR UPDATE SKIP LOCKED`, propriétaire, échéance, heartbeat, vérification au commit), retry exponentiel avec jitter, classification transitoire/permanent, **Dead Letter Queue** isolée, rejeu opérateur idempotent/audité ;
+  - **leases avec fencing** (`FOR UPDATE SKIP LOCKED`, `lease_epoch` monotone, propriétaire, échéance, heartbeat, vérification conditionnelle en dernière instruction avant commit ; échec → rollback métier/outbox/inbox), retry exponentiel avec jitter, classification transitoire/permanent, **Dead Letter Queue** isolée, rejeu opérateur idempotent/audité ;
   - **recovery** par sweeper au démarrage/périodique et **reconciliation** (outbox non publiée, inbox bloquée, leases expirés, DLQ, incohérences) avec alertes.
 - Les payloads, tables et contrats M1/M2 ne sont pas modifiés ; les différences sont absorbées par les adaptateurs et une règle de corrélation/résolution documentée.
 
@@ -31,7 +31,7 @@ M1 et M2 écrivent leurs événements dans des tables `outbox_events` propres à
 
 **Positives** : aucune perte en cas de crash, reprise automatique sans état mémoire, doublons absorbés, isolation des événements toxiques, M1/M2 inchangés, observabilité du lag et des échecs.
 
-**Négatives / risques** : transactions inter-schémas coordonnées à documenter et tester ; latence de polling ; croissance de l'inbox/DLQ à gérer par rétention (OQ-06) ; les événements M2 sans corrélation nécessitent une résolution applicative ; pas de livraison ordonnée globale (seulement par agrégat/événement si nécessaire).
+**Négatives / risques** : transactions inter-schémas coordonnées à documenter et tester ; latence de polling ; croissance de l'inbox/DLQ à gérer par des décisions de rétention obligatoires (OQ-06, aucune purge avant arbitrage) ; les événements M2 sans corrélation nécessitent une résolution applicative mise en cache ; pas de livraison ordonnée globale (seulement par agrégat/événement si nécessaire).
 
 ## Références
 

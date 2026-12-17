@@ -7,7 +7,7 @@ Fournir une consommation fiable, idempotente et observable des événements prod
 ## ADDED Requirements
 
 ### Requirement: Outbox producteur et transaction de remise
-Chaque module producteur SHALL écrire ses événements dans son outbox dans la même transaction que la mutation métier ; le relais MUST remettre chaque événement aux inbox des consommateurs abonnés avant de marquer l'outbox comme publiée. Une mutation annulée ne MUST produire aucun événement.
+Chaque module producteur SHALL écrire ses événements dans son outbox dans la même transaction que la mutation métier ; le relais MUST, dans une même transaction PostgreSQL, insérer les entrées d'inbox des consommateurs abonnés et marquer l'outbox publiée. Une mutation ou une remise annulée ne MUST laisser aucune écriture partielle.
 
 #### Scenario: Mutation annulée
 - **WHEN** une transaction métier échoue après l'écriture d'un événement dans l'outbox
@@ -20,6 +20,10 @@ Chaque module producteur SHALL écrire ses événements dans son outbox dans la 
 #### Scenario: Aucun consommateur abonné
 - **WHEN** un événement ne correspond à aucun abonnement actif
 - **THEN** le relais le marque publié sans créer d'entrée d'inbox
+
+#### Scenario: Crash pendant la remise
+- **WHEN** le relais s'arrête après avoir inséré certaines entrées d'inbox et avant le commit de la transaction de remise
+- **THEN** ni les entrées d'inbox ni `published_at` ne sont conservées et la remise est rejouée après reprise, les doublons éventuels étant ignorés par l'unicité d'inbox
 
 ### Requirement: Enveloppe d'événement normalisée
 Le relais SHALL normaliser chaque ligne d'outbox en une enveloppe interne versionnée contenant `sourceModule`, `eventId`, `eventType`, `schemaVersion`, `occurredAt`, `aggregateType`, `aggregateId`, `idempotencyKey`, `correlationId?` et `payload` inchangé. Les payloads et tables d'outbox M1/M2 MUST NOT être modifiés.
@@ -70,15 +74,19 @@ Le worker SHALL exécuter les mutations métier, l'écriture des événements de
 - **THEN** l'état métier, les événements de sortie et le statut `PROCESSED` deviennent visibles ensemble
 
 ### Requirement: Claim avec lease et fencing
-Le worker SHALL réclamer les messages dus avec un verrou PostgreSQL `FOR UPDATE SKIP LOCKED` et un lease identifié (propriétaire, échéance, renouvellement) ; le marquage final MUST vérifier que le worker détient encore le lease afin qu'un traitement concurrent expiré ne puisse pas confirmer ses effets.
+Le worker SHALL réclamer les messages dus avec `FOR UPDATE SKIP LOCKED` et un lease portant un jeton de fencing monotone (`leaseEpoch`), un propriétaire et une échéance ; la confirmation finale MUST vérifier `leaseEpoch` et le propriétaire afin qu'un worker expiré ne puisse jamais valider ses effets métier.
 
 #### Scenario: Un seul worker réclame un message
 - **WHEN** plusieurs workers tentent de réclamer simultanément le même message d'inbox
 - **THEN** un seul obtient le lease et les autres ne le traitent pas en parallèle
 
 #### Scenario: Lease perdu avant commit
-- **WHEN** un worker tente de confirmer alors que son lease a expiré et été repris par un autre worker
-- **THEN** sa tentative de confirmation échoue, ses modifications sont annulées et seul le worker détenant le lease peut confirmer
+- **WHEN** un worker tente de confirmer alors que son lease a expiré et été repris par un autre worker avec un `leaseEpoch` supérieur
+- **THEN** la mise à jour conditionnelle de l'inbox n'affecte aucune ligne, le worker lève une erreur de lease perdu et sa transaction complète (effets métier inclus) est annulée ; seul le worker détenant le lease courant peut confirmer
+
+#### Scenario: Effets métier jamais visibles sans confirmation
+- **WHEN** un worker a écrit des agrégats métier dans sa transaction mais échoue au contrôle de fencing avant le commit
+- **THEN** le rollback annule simultanément les agrégats, les événements de sortie et l'inbox, et aucun effet métier n'est visible
 
 ### Requirement: Retry borné avec backoff et jitter
 Les erreurs transitoires SHALL déclencher une nouvelle tentative planifiée avec backoff exponentiel et jitter jusqu'à un nombre maximal configurable ; les erreurs permanentes MUST ne pas être retentées. Les tentatives, la prochaine échéance et la dernière erreur normalisée MUST être persistées.

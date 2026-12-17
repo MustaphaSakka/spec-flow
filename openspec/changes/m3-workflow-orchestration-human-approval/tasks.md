@@ -7,7 +7,7 @@
 - [ ] 1.1 Créer le module `event_delivery` (domaine de support, ports, adapters) et la migration Alembic du schéma `eventing` (`inbox_messages`, `dead_letters`, `relay_attempts`, `subscriptions`) avec contraintes uniques et index ; vérifier `upgrade`/`downgrade`/`upgrade` sur PostgreSQL vierge
 - [ ] 1.2 Implémenter l'enveloppe `EventEnvelope.v1` et les adaptateurs `OutboxSourcePort` M1/M2 (lecture de `outbox_events` uniquement, normalisation payloads/corrélation/clé d'idempotence, sans modification des payloads) ; vérifier par tests que M1 et M2 sont correctement normalisés et que `sdd_events` n'est jamais livré
 - [ ] 1.3 Implémenter le relais d'outbox transactionnel : claim par `FOR UPDATE SKIP LOCKED`, insertion idempotente des inbox par consommateur abonné, `mark_published` atomique, publication sans consommateur ; vérifier absence de perte et doublons ignorés
-- [ ] 1.4 Implémenter `InboxPort` (claim avec lease/fencing, heartbeat, `mark_processed` conditionnel, `reschedule`, `dead_letter`, `replay`) et le repo PostgreSQL ; vérifier qu'un lease perdu ne peut pas confirmer ses effets
+- [ ] 1.4 Implémenter `InboxPort` (claim avec lease/fencing `lease_epoch` monotone, heartbeat, `mark_processed` conditionnel en dernière instruction, `reschedule`, `dead_letter`, `replay`) et le repo PostgreSQL ; vérifier par test de concurrence/lease expiré qu'un worker au fencing obsolète ne peut pas confirmer ses effets métier
 - [ ] 1.5 Implémenter la classification d'erreurs, le backoff exponentiel avec jitter, le nombre maximal de tentatives et le passage en Dead Letter Queue ; vérifier retries, DLQ et rejeu opérateur idempotent/audité
 - [ ] 1.6 Implémenter le recovery au démarrage/périodique (outbox non publiée, leases expirés, messages en attente) et les requêtes/worker de réconciliation ; vérifier les scénarios de crash/reprise 1 à 10
 - [ ] 1.7 Émettre logs structurés, traces OpenTelemetry et métriques (lag outbox, pending, retries, DLQ, leases expirés) ; vérifier l'expurgation et les alertes de seuil
@@ -17,10 +17,10 @@
 - [ ] 2.1 Implémenter les value objects (`WorkflowRunId`, `StepName`, `WorkflowState`, `StepState`, `LeaseOwner`, `CycleNumber`, `WorkflowRequestRef`, etc.) et les invariants de base ; vérifier bornes et valeur par défaut
 - [ ] 2.2 Implémenter l'agrégat `WorkflowRun`, les entités `WorkflowStep`/`StepAttempt` et la table de transitions M0 avec gardes (état, artefact/approbation requis, compteurs, limites) ; vérifier chaque transition autorisée et chaque refus
 - [ ] 2.3 Implémenter l'idempotence de consommation de `WorkflowRequested.v1` (création `RECEIVED`, liaison scope SDD via port, clés uniques) et la contrainte partielle « un seul workflow actif par Issue » ; vérifier livraison dupliquée et création concurrente
-- [ ] 2.4 Implémenter les réactions aux événements M2 (`ArtifactValidated`, `ArtifactApproved`, `ArtifactSuperseded`, `ArtifactBecameStale`, `ApprovalBindingInvalidated`) avec résolution de corrélation via port de lecture SDD et escalade sur obsolescence/invalidation ; vérifier événements hors scope ignorés et transitions uniques
-- [ ] 2.5 Implémenter les réactions aux événements Human Approval de type `WORKFLOW_GATE` (granted/rejected/expired/revoked) et les gardes de suspension `AWAITING_*`/escalade ; vérifier l'idempotence
+- [ ] 2.4 Implémenter les réactions aux événements M2 (`ArtifactValidated`, `ArtifactApproved`, `ArtifactSuperseded`, `ArtifactBecameStale`, `ApprovalBindingInvalidated`) avec `scope_id` direct ou résolution `artifact_id → scope_id` via port de lecture SDD et cache immuable `artifact_scope_index`, escalade sur obsolescence/invalidation ; vérifier 1 seule requête par artefact, événements hors scope ignorés et transitions uniques
+- [ ] 2.5 Implémenter les réactions aux événements Human Approval (`WORKFLOW_GATE` granted/rejected/expired/revoked ; `ARTIFACT` rejected/expired/revoked) et les gardes de suspension `AWAITING_*`/escalade ; vérifier l'idempotence et l'absence de double transition avec `ArtifactApproved`
 - [ ] 2.6 Implémenter la planification des étapes, les tentatives et le port `StepExecutorPort` (aucun agent/LLM en M3) ; vérifier qu'un exécuteur absent laisse l'étape en attente sans faux succès
-- [ ] 2.7 Implémenter les leases d'étapes, heartbeat, timeouts, retries bornés et reprises après redémarrage ; vérifier expiration de lease, timeout et worker concurrent
+- [ ] 2.7 Implémenter les leases d'étapes avec `lease_epoch` monotone, heartbeat, timeouts, retries bornés et reprises après redémarrage ; vérifier expiration de lease, timeout, worker concurrent et échec de confirmation d'un worker expiré (rollback complet)
 - [ ] 2.8 Implémenter les commandes `CancelWorkflow`, `RerunWorkflow` et reprise/abandon d'escalade (idempotence, version attendue, autorisation humaine, nouveau cycle lié) ; vérifier doublons, conflits, refus agent et absence de workflow actif
 
 ## 3. Workflow Orchestrator — persistance, outbox et observabilité (M3.1)
@@ -44,8 +44,9 @@
 
 ## 5. Intégration SDD Engine ↔ Workflow ↔ Human Approval (M3.2)
 
+- [ ] 5.0 (Prérequis M3.2, sous validation explicite ADR-0024) Implémenter dans M2 la commande additive `ExpireApprovalBinding` (acteur `SYSTEM`, liaison `VALID → EXPIRED`, événement `ApprovalBindingInvalidated` statut `EXPIRED`, idempotence, cible exacte) sans modifier les commandes existantes ; vérifier par tests M2 et pont SDD. Si ADR-0024 est refusé, implémenter et documenter le repli (M2 inchangé, `ApprovalExpired` consommé par le workflow)
+- [ ] 5.2 Implémenter le pont événementiel `Approval*` → commandes M2 (`ApplyApprovalDecision`, `RevokeApproval`, `ExpireApprovalBinding` pour expiration post-approbation ; aucun appel M2 pour expiration avant décision), résolution/cache de `artifact_version_id` via `GetArtifact`, gestion des échecs via retry/DLQ ; vérifier idempotence, sémantique `EXPIRED` non `REVOKED`, absence de boucle
 - [ ] 5.1 Implémenter l'adaptateur `ApprovalGateway` côté infrastructure (création idempotente de demande `ARTIFACT`, lecture de décision, aucune dépendance de domaine) sans modifier le contrat M2 ; vérifier requêtes/rejeu et mapping décision
-- [ ] 5.2 Implémenter le pont événementiel `Approval*` → commandes M2 existantes (`ApplyApprovalDecision`, `RevokeApproval` avec acteur `SYSTEM`), résolution de `artifact_version_id` via `GetArtifact`, gestion expiration post-approbation par `RevokeApproval` ; vérifier idempotence, absence de boucle et DLQ sur échec
 - [ ] 5.3 Brancher les consommateurs/souscriptions (`workflow` sur M1/M2/approval gates, pont SDD sur approval ARTIFACT) et la corrélation `scope_id ↔ workflow_run_id` ; vérifier qu'aucun événement n'est livré deux fois avec effet double
 - [ ] 5.4 Écrire les tests d'intégration de bout en bout avec adaptateurs/stubs déterministes : `WorkflowRequested` → workflow → scope → approbation artificielle (stub) → transition ; puis scénarios Human Approval réels avec fake identity/policy ; vérifier la séparation des statuts artefact/demande/workflow
 - [ ] 5.5 Écrire les tests de compatibilité des événements, de versionnement de schéma, de bout en bout via inbox/outbox et de reprise après crash sur les schémas combinés M1/M2/M3
@@ -55,6 +56,7 @@
 - [ ] 6.1 Écrire les tests de sécurité (injection dans payloads d'événements/artefacts sans contrôle du workflow, secrets absents des logs/outbox, acteurs non autorisés pour approbation/annulation/rejeu/relance) ; vérifier refus et audit
 - [ ] 6.2 Mettre à jour la documentation si des écarts apparaissent (`event-delivery.md`, `workflow-orchestrator.md`, `human-approval.md`, ADR, open-questions, roadmap) et vérifier les liens
 - [ ] 6.3 Exécuter `uv run pytest -q`, `uv run ruff check src tests migrations`, `uv run mypy src`, `uv run lint-imports`, les migrations Alembic sur base PostgreSQL vierge et `openspec validate m3-workflow-orchestration-human-approval --strict` ; consigner les résultats
+- [ ] 6.4 (Après arbitrage OQ-06) Spécifier et implémenter la rétention/archivage par table (outbox, inbox, DLQ, workflow, approval, audit) avec invariants de non-purge des états non terminaux et fenêtres cohérentes ; vérifier qu'aucune purge n'est activée sans valeurs approuvées
 
 ## Workflow follow-up
 

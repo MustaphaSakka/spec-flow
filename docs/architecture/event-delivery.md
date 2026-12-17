@@ -82,7 +82,7 @@ flowchart LR
 }
 ```
 
-Règles : le payload source n'est jamais réécrit. `idempotencyKey` M1 vient de `payload.idempotencyKey` ; pour M2 elle vaut `specification:{eventId}` (les handlers ajoutent leurs clés métier). `correlationId` M1 vient de `payload.correlationId` ; pour M2, fallback `eventId` puis résolution de corrélation métier côté consommateur via le port de lecture SDD (`GetArtifact` → `scopeId` → `WorkflowRun`).
+Règles : le payload source n'est jamais réécrit. `idempotencyKey` M1 vient de `payload.idempotencyKey` ; pour M2 elle vaut `specification:{eventId}` (les handlers ajoutent leurs clés métier). `correlationId` M1 vient de `payload.correlationId` ; pour M2, utiliser `scope_id` s'il est présent (`ArtifactVersionCreated`, `ExternalReferenceLinked`), sinon fallback `eventId` puis résolution `artifact_id → scope_id` via le port de lecture SDD (`GetArtifact`) et cache local immuable côté consommateur. Les événements M3 incluent `correlation_id`/`causation_id` dans leur payload.
 
 ## 5. Cycle de consommation et frontières transactionnelles
 
@@ -98,13 +98,16 @@ sequenceDiagram
     Relay->>Producer: claim_pending (FOR UPDATE SKIP LOCKED)
     Relay->>Inbox: insert (consumer, source, event_id) ON CONFLICT DO NOTHING
     Relay->>Producer: mark_published
-    Note over Relay,Inbox: Transaction de remise atomique (outbox + inbox)
+    Note over Relay,Inbox: Une seule transaction PostgreSQL (connexion partagée par les adaptateurs) : aucun commit autonome
 
-    Worker->>Inbox: claim_due (FOR UPDATE SKIP LOCKED) → PROCESSING + lease_owner/expires
-    Worker->>Worker: heartbeat (extend lease)
-    Worker->>Inbox: vérifier lease + payload/schema
-    Worker->>Biz: effets métier + événements sortants
-    Worker->>Inbox: mark_processed WHERE lease_owner=worker
+    Worker->>Inbox: claim_due (FOR UPDATE SKIP LOCKED) → PROCESSING, lease_epoch++, lease_owner, expires
+    Worker->>Worker: heartbeat (extend lease_expires_at, jamais lease_epoch)
+    Worker->>Inbox: vérifier payload/schema
+    Worker->>Biz: effets métier + événements sortants (même transaction)
+    Worker->>Inbox: mark_processed WHERE id AND status=PROCESSING AND lease_owner AND lease_epoch (dernière instruction)
+    alt aucune ligne mise à jour
+        Worker->>Worker: LeaseLostError → rollback de toute la transaction (métier + outbox + inbox)
+    end
     Note over Worker,Biz: Transaction de traitement atomique (métier + inbox + outbox + audit)
     alt erreur transitoire
         Worker->>Inbox: reschedule(next_attempt_at, attempts+1)
@@ -114,7 +117,8 @@ sequenceDiagram
 ```
 
 - **At-least-once** : un événement peut être remis/traité plusieurs fois ; les effets sont idempotents (unique inbox, clés métier, transitions conditionnelles, contraintes uniques).
-- **Fencing** : le worker ne peut confirmer que si `lease_owner` correspond encore ; sinon la transaction métier est annulée. Le heartbeat prolonge le lease pendant un traitement long.
+- **Preuve de la transaction de remise** : le relais lit un lot d'outbox via l'adaptateur producteur avec `FOR UPDATE SKIP LOCKED`, insère les entrées d'inbox (`ON CONFLICT DO NOTHING`) et met à jour `published_at` dans une **seule transaction PostgreSQL** via une connexion partagée par les adaptateurs (le producteur ne commit jamais seul). Crash avant commit → rollback complet (ni inbox ni `published_at`), remise rejouée ; crash après commit → les deux visibles ensemble ; rejeu après réponse incertaine → conflits uniques ignorés, `mark_published` idempotent. Les lignes M1/M2 existantes avec `published_at IS NULL` constituent un backlog à rattraper ; M1 n'ayant pas d'index sur `published_at`, le relais lit par lots bornés (index additif optionnel hors M3).
+- **Fencing (jeton monotone)** : chaque claim incrémente `lease_epoch` ; le worker exécute ses effets métier dans une transaction qui se termine par `UPDATE eventing.inbox_messages SET status='PROCESSED' ... WHERE id=:id AND status='PROCESSING' AND lease_owner=:owner AND lease_epoch=:epoch`. Si le lease a été repris (epoch supérieur), aucune ligne n'est modifiée : le worker lève `LeaseLostError` et rollback l'ensemble (agrégats, outbox, inbox). Si le worker détient encore le verrou de ligne inbox, un claim concurrent attend la fin de la transaction. Preuve : aucun effet métier n'est visible sans confirmation conditionnelle réussie. Le heartbeat prolonge uniquement `lease_expires_at`.
 - **Validation** : type/version supportés et payload validés avant tout effet ; événement invalide/incompatible → DLQ (permanent), flux non bloqué.
 - **Retry** : backoff exponentiel plafonné + jitter ; `next_attempt_at` persisté ; nombre maximal configurable par consommateur.
 - **Rejeu DLQ** : commande opérateur autorisée, idempotente et auditée ; repasse par validation/handler.
@@ -143,6 +147,21 @@ sequenceDiagram
 
 Logs structurés (`event_id`, `source_module`, `event_type`, `consumer`, `attempt`, `lease_owner`, `correlation_id`, `outcome`), spans OpenTelemetry (`event.relay`, `event.inbox.claim`, `event.consume`), métriques (`outbox_unpublished_count`, `oldest_unpublished_age_seconds`, `inbox_pending_count`, `inbox_processing_oldest_age`, `inbox_retries_total`, `inbox_dead_letters_total`, `lease_expired_total`) et alertes sur seuils (outbox en retard, DLQ, inbox bloquée). Aucun secret ni payload sensible journalisé.
 
-## 9. Tests attendus
+## 9. Rétention et exploitation (décisions OQ-06 bloquantes avant production)
+
+Aucun job de purge ne doit être activé avant arbitrage des décisions suivantes :
+
+| Élément | Décision minimale requise | Invariant |
+|---|---|---|
+| Outbox publiées M1/M2/M3 | Fenêtre de rétention ≥ fenêtre maximale de rejeu/relance + marge de dérive d'horloge | Ne jamais purger une ligne `published_at IS NULL` |
+| Inbox `PROCESSED` | Rétention ≥ rétention outbox publiée + marge doublons tardifs | Ne jamais purger `PENDING`/`PROCESSING` ; conserver assez longtemps pour dédupliquer tout rejeu |
+| `dead_letters` | Non résolues conservées jusqu'à triage ; résolues selon SLA | Rejeu audité, payload conservé pour diagnostic |
+| `relay_attempts` | Purge après publication ou fenêtre définie | Aucun impact sur dedupe |
+| Workflow (runs/steps/attempts/events) | Rétention alignée audit/conformité ; jamais de suppression d'un workflow actif | Historique des cycles terminés consultable sur la durée définie |
+| Approvals (requests/decisions/history) | Rétention alignée audit/conformité ; identités minimales (PII) | Décisions et révocations traçables ; aucune suppression non auditée |
+| Logs / traces / métriques | Durée plus courte que l'audit | Expurgation des secrets/PII |
+| Archivage / sauvegardes | Propriétaire, outil, périodicité, restauration testée | Restauration cohérente inbox/outbox/workflow/approval |
+
+## 10. Tests attendus
 
 Tests unitaires (enveloppe, classification, backoff seedé, fencing), intégration PostgreSQL Testcontainers (unicité inbox, concurrence de claim, rollback, leases, DLQ/rejeu, recovery, réconciliation, scénarios 1–10), architecture (domaine pur, adaptateurs producteurs isolés, aucun accès SQL croisé).

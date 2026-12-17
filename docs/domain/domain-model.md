@@ -25,7 +25,7 @@ Détails : [`workflow-orchestrator.md`](../architecture/workflow-orchestrator.md
 | `createdAt`, `updatedAt`, `suspendedAt?`, `terminalAt?` | `Instant` | Horodatages. |
 
 **Entités internes** :
-- `WorkflowStep` : `id`, `stepName`, `state` (`PENDING`, `LEASED`, `SUCCEEDED`, `FAILED`, `CANCELLED`), `attempt`, `idempotencyKey=(workflowRunId, stepName, attempt)`, `maxAttempts`, `leaseOwner?`, `leaseExpiresAt?`, `nextAttemptAt?`, `lastErrorCode?`, `startedAt?`, `finishedAt?`.
+- `WorkflowStep` : `id`, `stepName`, `state` (`PENDING`, `LEASED`, `SUCCEEDED`, `FAILED`, `CANCELLED`), `attempt`, `idempotencyKey=(workflowRunId, stepName, attempt)`, `maxAttempts`, `leaseOwner?`, `leaseEpoch?`, `leaseExpiresAt?`, `nextAttemptAt?`, `lastErrorCode?`, `startedAt?`, `finishedAt?`.
 - `StepAttempt` : `attemptNumber`, `status`, `startedAt`, `finishedAt?`, `errorType?`, `executorRef?` (historique immuable).
 
 **Value objects** : `WorkflowState`, `StepState`, `StepName`, `WorkflowLimits`, `CycleNumber`, `IssueRef`, `Budget`, `TerminalReason`, `ArtifactRef`, `ScopeId`, `EventId`.
@@ -38,7 +38,7 @@ Détails : [`workflow-orchestrator.md`](../architecture/workflow-orchestrator.md
 - **INV-WF-3** : `revision` est strictement croissante ; toute mise à jour concurrente conflictuelle est rejetée/sérialisée.
 - **INV-WF-4** : un workflow `AWAITING_*` ou `ESCALATED` n'a aucune étape avec lease actif.
 - **INV-WF-5** : au plus un `WorkflowRun` actif par `(repositoryId, issueNumber)` (contrainte partielle PostgreSQL) ; un `scopeId` n'est lié qu'à un cycle actif.
-- **INV-WF-6** : une étape ne dépasse pas `maxAttempts` ; au plus un lease actif par étape ; la clé `(workflowRunId, stepName, attempt)` est unique.
+- **INV-WF-6** : une étape ne dépasse pas `maxAttempts` ; au plus un lease actif par étape, identifié par un `leaseEpoch` monotone vérifié au commit ; la clé `(workflowRunId, stepName, attempt)` est unique.
 - **INV-WF-7** : toute transition produit exactement un événement versionné dans l'outbox et une entrée d'audit, dans la même transaction.
 - **INV-WF-8** : un agent ou un LLM ne peut jamais muter l'état ; les événements SDD/approbation n'agissent que par la table de déclencheurs et les gardes.
 - **INV-WF-9** : aucune étape ne peut être marquée `SUCCEEDED` sans résultat normalisé d'un `StepExecutorPort` et sans vérification du lease.
@@ -236,7 +236,7 @@ Détails : [`event-delivery.md`](../architecture/event-delivery.md), ADR-0020.
 
 ### Agrégat racine : `InboxMessage`
 
-`id`, `consumerName`, `sourceModule`, `sourceEventId`, `eventType`, `schemaVersion`, `payload`, `payloadHash`, `occurredAt`, `receivedAt`, `status` (`PENDING`, `PROCESSING`, `PROCESSED`, `DEAD_LETTERED`), `attempts`, `maxAttempts`, `nextAttemptAt`, `leaseOwner?`, `leaseExpiresAt?`, `lastErrorCode?`, `processedAt?`.
+`id`, `consumerName`, `sourceModule`, `sourceEventId`, `eventType`, `schemaVersion`, `payload`, `payloadHash`, `occurredAt`, `receivedAt`, `status` (`PENDING`, `PROCESSING`, `PROCESSED`, `DEAD_LETTERED`), `attempts`, `maxAttempts`, `nextAttemptAt`, `leaseOwner?`, `leaseEpoch?`, `leaseExpiresAt?`, `lastErrorCode?`, `processedAt?`.
 
 **Value objects** : `EventEnvelope` (`envelopeVersion`, `sourceModule`, `eventId`, `eventType`, `schemaVersion`, `occurredAt`, `aggregateType`, `aggregateId`, `idempotencyKey`, `correlationId`, `causationId?`, `payload`), `LeaseOwner`, `RetryPolicy`, `FailureClass` (`TRANSIENT`/`PERMANENT`).
 
@@ -245,7 +245,7 @@ Détails : [`event-delivery.md`](../architecture/event-delivery.md), ADR-0020.
 **Invariants** :
 - **INV-ED-1** : unicité `(consumerName, sourceModule, sourceEventId)` ; un doublon de handoff est ignoré sans effet.
 - **INV-ED-2** : un message n'est marqué `PROCESSED` que dans la transaction des effets métier et si le worker détient encore le lease.
-- **INV-ED-3** : au plus un lease actif par message ; un lease expiré est repris de façon idempotente.
+- **INV-ED-3** : au plus un lease actif par message, identifié par `leaseEpoch` monotone vérifié à la confirmation ; un lease expiré est repris de façon idempotente.
 - **INV-ED-4** : un événement invalide ou incompatible n'a aucun effet métier et finit en `DEAD_LETTERED`.
 - **INV-ED-5** : le relais ne lit que les outbox productrices (`sdd_events` n'est jamais une source de livraison) et ne modifie pas les payloads.
 - **INV-ED-6** : toute décision de rejeu DLQ est autorisée et auditée.

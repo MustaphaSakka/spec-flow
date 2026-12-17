@@ -29,6 +29,7 @@ Chaque décision structurante est consignée dans un ADR : **contexte**, **déci
 | [ADR-0021](0021-workflow-orchestrator-deterministe.md) | Workflow Orchestrator déterministe et durable | Accepté (M3) | M3, orchestration |
 | [ADR-0022](0022-human-approval-bounded-context.md) | Human Approval : bounded context autonome et intégration sans couplage | Accepté (M3) | M3, approbation, gouvernance |
 | [ADR-0023](0023-decoupage-m3-increments.md) | Découpage de M3 en deux incréments livrables (M3.1 / M3.2) | Accepté (M3) | M3, delivery |
+| [ADR-0024](0024-extension-additive-expiration-liaison-approbation.md) | Extension additive M2 : commande explicite d'expiration d'une liaison d'approbation | Proposé (revue M3) | M3, M2, approbation |
 
 ## Conventions
 

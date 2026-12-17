@@ -54,21 +54,22 @@ sequenceDiagram
     HA-->>INBOX: événement Approval* (via relais M3)
     INBOX->>BR: consume idempotent
     BR->>SDD: GetArtifact(artifact_id) → version_id
-    BR->>SDD: ApplyApprovalDecision / RevokeApproval (acteur SYSTEM)
+    BR->>SDD: ApplyApprovalDecision / RevokeApproval / ExpireApprovalBinding (SYSTEM)
     SDD-->>INBOX: (outbox SDD) ArtifactApproved / ApprovalBindingInvalidated
 ```
 
 - **Adaptateur `ApprovalGateway`** (infrastructure/composition root) : `request_approval` crée une demande `ARTIFACT` idempotente (`artifact-approval:{artifact_id}:{version}:{content_hash}:{policy_version}`) ; `get_decision` retourne la décision si elle existe. Contrats M2 inchangés.
-- **Pont SDD** (`specification.approval_bridge` consumer) : consomme les événements `Approval*` ciblant `ARTIFACT` ; résout `artifact_version_id` via la requête publiée `GetArtifact` (M2 n'expose que le numéro de version dans `ArtifactRef`) ; appelle `ApplyApprovalDecision` (acteur `SYSTEM`) ou `RevokeApproval` ; retries/DLQ via Event Delivery ; aucune boucle (les événements M2 ne sont pas reconsumés par le pont).
+- **Pont SDD** (`specification.approval_bridge` consumer) : consomme les événements `Approval*` ciblant `ARTIFACT` ; résout `artifact_version_id` via la requête publiée `GetArtifact` (M2 n'expose que le numéro de version dans `ArtifactRef`) puis met le mapping en cache local si utile ; appelle `ApplyApprovalDecision`, `RevokeApproval` ou `ExpireApprovalBinding` (acteur `SYSTEM`) ; retries/DLQ via Event Delivery ; aucune boucle (les événements M2 ne sont pas reconsumés par le pont).
 - **Mapping expiration/révocation** :
   - `ApprovalGranted` → `ApplyApprovalDecision(APPROVED)` → M2 `ArtifactApproved`.
-  - `ApprovalRejected` → `ApplyApprovalDecision(REJECTED)` → M2 enregistre le rejet, artefact reste `VALIDATED`.
-  - `ApprovalRevoked` → `RevokeApproval` → M2 `ApprovalBindingInvalidated`.
-  - `ApprovalExpired` avant décision : aucun binding M2 (la demande reste en attente côté SDD) — le workflow réagit à l'événement ; après approbation : le pont appelle `RevokeApproval` avec motif `approval_expired` (M2 émet `ApprovalBindingInvalidated` avec statut `REVOKED`, limitation documentée sans modification du contrat M2).
+  - `ApprovalRejected` → `ApplyApprovalDecision(REJECTED)` → M2 enregistre le rejet, artefact reste `VALIDATED` (le workflow réagit à `ApprovalRejected` pour la révision).
+  - `ApprovalRevoked` → `RevokeApproval` → M2 `ApprovalBindingInvalidated` statut `REVOKED`.
+  - `ApprovalExpired` avant décision : aucune liaison M2 (demande restée `PENDING`) — aucun appel SDD ; le workflow réagit à `ApprovalExpired` (cible `ARTIFACT`/`WORKFLOW_GATE`).
+  - `ApprovalExpired` après approbation : appel à l'**extension additive M2 `ExpireApprovalBinding`** (ADR-0024, soumise à validation explicite) → M2 passe la liaison à `EXPIRED` et émet `ApprovalBindingInvalidated` statut `EXPIRED`, jamais `REVOKED`. **Ne pas appeler `RevokeApproval` pour une expiration.** Repli si ADR-0024 est refusé : ne pas muter M2, laisser la validité dérivée (`approval_valid_at`) expirer et faire consommer `ApprovalExpired` directement par le workflow (écart de statut stocké documenté).
 
 ## 7. Gates de workflow et distinction des statuts
 
-- Cibles `WORKFLOW_GATE` : créées par l'orchestrateur (ou son port) pour les approbations qui ne sont pas des approbations d'artefact (reprise d'escalade, dérogation, gate de PR future) ; événements `Approval*` avec `workflow_run_id` consommés par le workflow.
+- Cibles `WORKFLOW_GATE` : créées par l'orchestrateur (ou son port) pour les approbations qui ne sont pas des approbations d'artefact (reprise d'escalade, dérogation, gate de PR future) ; événements `Approval*` avec `workflow_run_id` consommés par le workflow. Pour les cibles `ARTIFACT`, le workflow consomme `ArtifactApproved` (M2) pour la progression positive et `ApprovalRejected`/`ApprovalExpired`/`ApprovalRevoked` (Human Approval) pour les décisions négatives/invalidations, corrélées via le scope.
 - Trois statuts distincts : statut d'artefact (`DRAFT/VALIDATED/APPROVED/SUPERSEDED`, fraîcheur, validité d'approbation) — propriété SDD ; statut de demande (`PENDING/APPROVED/REJECTED/EXPIRED/REVOKED`) — propriété Human Approval ; état du workflow (17 états) — propriété Orchestrateur. Aucun contexte n'écrit le statut d'un autre.
 
 ## 8. Persistance logique (`approval`)
@@ -79,4 +80,5 @@ sequenceDiagram
 
 - Requêtes : `GetApprovalRequest`, `GetApprovalStatus`, `ListPendingApprovals`, `ListDueExpirations` ; opérations d'exploitation : `ExpireDueApprovals`, rejeu DLQ.
 - Observabilité : logs structurés (`request_id`, `target_type`, `scope_id`, `workflow_run_id`, `policy_version`, `correlation_id`), traces (`approval.request`, `approval.decide`, `approval.expire`, `approval.revoke`), métriques `approval_pending_count`, `approval_oldest_pending_age_seconds`, `approval_expired_total`, `approval_decision_duration_seconds` ; alertes pending > SLA et expiration.
-- Tests attendus : cycle/transitions/refus, décisions concurrentes/unicité, expiration/révocation, autorisations/`four-eyes`/fail-closed/agents refusés, idempotence, événements/schémas, résolution version_id, pont SDD idempotent et DLQ, gates workflow, absence de secret, audit/intégrité, architecture/import-linter.
+- Tests attendus : cycle/transitions/refus, décisions concurrentes/unicité, expiration/révocation, autorisations/`four-eyes`/fail-closed/agents refusés, idempotence, événements/schémas, résolution version_id, pont SDD idempotent et DLQ (y compris expiration -> `EXPIRED`, jamais `REVOKED`), gates workflow, absence de secret, audit/intégrité, architecture/import-linter.
+- Rétention : voir les décisions minimales OQ-06 dans `event-delivery.md` §10 (demandes/décisions/historique alignés sur l'audit ; aucune purge avant arbitrage).
