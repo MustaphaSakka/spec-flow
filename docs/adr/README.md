@@ -17,6 +17,9 @@ Chaque décision structurante est consignée dans un ADR : **contexte**, **déci
 | [ADR-0009](0009-observabilite-otel-langfuse.md) | Observabilité OpenTelemetry avec Langfuse derrière un port | Accepté | Observabilité |
 | [ADR-0010](0010-etat-log-evenements.md) | État courant + log d'événements, sans event sourcing complet | Accepté | Persistance |
 | [ADR-0011](0011-prompts-versionnes-sorties-structurees.md) | Prompts versionnés immuables et sorties structurées validées | Accepté | Agents, qualité |
+| [ADR-0012](0012-ingestion-github-webhooks-outbox.md) | Ingestion GitHub : module dédié, signature HMAC et outbox `WorkflowRequested` | Accepté | M1, intégration |
+| [ADR-0013](0013-activation-label-unicite-issue.md) | Activation opt-in par label et unicité par Issue (OQ-08, OQ-09) | Accepté | M1, produit |
+| [ADR-0014](0014-persistance-outillage-m1.md) | Persistance et outillage M1 : SQLAlchemy Core, psycopg 3, Alembic, Pytest (OQ-13) | Accepté | M1, technique |
 
 ## Conventions
 

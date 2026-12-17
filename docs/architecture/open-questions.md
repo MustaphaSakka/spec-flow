@@ -28,15 +28,22 @@ Ce document distingue les **hypothèses prises en M0** (raisonnables, révisable
 | **OQ-05** | Seuils par défaut de classification de risque et politique d'approbation (taille maximale, chemins sensibles, gates par défaut, `four-eyes`). | Proposer un profil « conservateur » initial : porte `PR` obligatoire pour MEDIUM+, `SPEC`/`PLAN` si ambiguïté/rupture, `four-eyes` pour HIGH/CRITICAL. | M1 | Gouvernance, friction |
 | **OQ-06** | Durées de rétention (artefacts, logs, traces, audit, workspaces) et exigences de conformité éventuelles. | Audit long (ex. 1 an+, à confirmer) ; logs applicatifs et traces plus courts ; workspaces détruits rapidement. | M1 | Coût de stockage, conformité |
 | **OQ-07** | Plateforme d'évaluation : Langfuse seul, jeu d'évaluation maison versionné, ou combine ? | Jeux de référence versionnés dans le dépôt + Langfuse pour l'observabilité/online scores. | M4 (avant mise en prod des agents) | Qualité, coût |
-| **OQ-08** | Politique de concurrence par Issue (un seul workflow actif par Issue ? plusieurs ?) et par dépôt. | Un seul workflow actif par Issue (unique partiel) ; parallélisme inter-Issues borné. | M1 | Concurrence, idempotence |
-| **OQ-09** | Type de déclenchement : toutes les Issues, labels dédiés, ou opt-in par mainteneur ? | Opt-in via label/config recommandé pour éviter les coûts involontaires. | M1 | Coût, UX |
+| ~~**OQ-08**~~ **Tranché M1** | Politique de concurrence par Issue (un seul workflow actif par Issue ? plusieurs ?) et par dépôt. | **Décision** : un seul `IssueIntake`/`WorkflowRequested` par `(repository_id, issue_number)` en M1 (contrainte unique) ; contrainte « workflow actif » portée par `workflow` en M2 ; relance après fin = OQ-15. Voir ADR-0013. | M1 ✔ | Concurrence, idempotence |
+| ~~**OQ-09**~~ **Tranché M1** | Type de déclenchement : toutes les Issues, labels dédiés, ou opt-in par mainteneur ? | **Décision** : opt-in par label dédié configurable par dépôt (défaut `specflow`), actions `opened`/`labeled`/`reopened`, Issue ouverte, dépôt actif. Voir ADR-0013. | M1 ✔ | Coût, UX |
 | **OQ-10** | Les tests ajoutés par le Testing Agent sont-ils committés sur la même branche que le code ? | Recommandation : oui, sur la branche du workflow, avec traçabilité. | M3 | Revue, workflow Git |
 | **OQ-11** | Sort des branches/PR en cas d'annulation ou d'échec après création de PR. | Laisser la PR/branche à l'humain (SpecFlow ne ferme pas) vs fermer automatiquement — recommandation : ne pas fermer, signaler. | M2 | Gouvernance, UX |
 | **OQ-12** | Choix du framework agentique : aucun en v0 (runtime maison léger) vs LangGraph/autre. | Recommandation : runtime léger sans framework (ADR-0004) ; réévaluer si la complexité des graphes d'agents augmente. | M1 | Maintenabilité |
-| **OQ-13** | Stratégie de packaging/migrations PostgreSQL (Alembic, etc.) et outillage CI (pytest, lint, type-check). | Alembic + Pytest + Ruff/mypy (ou équivalent) proposés ; decisions techniques à confirmer. | M1 | Dév/ops |
+| ~~**OQ-13**~~ **Tranché M1** | Stratégie de packaging/migrations PostgreSQL (Alembic, etc.) et outillage CI (pytest, lint, type-check). | **Décision** : SQLAlchemy 2.0 Core + psycopg 3 (sync) + Alembic ; Pydantic v2/pydantic-settings ; Pytest + testcontainers + httpx ; Ruff + mypy strict + import-linter ; `uv` recommandé. Voir ADR-0014. | M1 ✔ | Dév/ops |
 | **OQ-14** | Langue des prompts et artefacts pour dépôts non francophones. | `locale` par dépôt/politique ; recommandation : anglais par défaut configurable. | M1 | Qualité des sorties |
 
-## 3. Décisions explicitement tranchées en M0 (rappel)
+## 3. Questions ouvertes issues de M1
+
+| ID | Question | Options / recommandation | À trancher avant | Impact |
+|---|---|---|---|---|
+| **OQ-15** | Comment ré-exécuter un workflow pour une Issue déjà traitée (après terminaison) ? | Nouveau label/relance explicite, réouverture, ou commande opérateur ; nécessite une notion de cycle dans l'idempotence (`github:issue:{repo}:{issue_number}:{cycle}`) et une contrainte partielle « workflow actif » côté `workflow`. | M2/M3 | Idempotence, schéma `issue_intakes`, UX |
+| **OQ-16** | Mode de configuration du registre des dépôts autorisés (`registered_repositories`) | Seed par migration/fichier YAML de configuration en M1 ; API d'administration ultérieure. | M1/M2 | Exploitation, sécurité |
+
+## 4. Décisions explicitement tranchées en M0 (rappel)
 
 - Monolithe modulaire hexagonal ; pas de microservices (ADR-0001).
 - Orchestrateur déterministe, agents non autonomes (ADR-0002).
@@ -50,7 +57,7 @@ Ce document distingue les **hypothèses prises en M0** (raisonnables, révisable
 - État courant + log d'événements, pas d'event sourcing complet (ADR-0010).
 - Prompts versionnés immuables et sorties structurées (ADR-0011).
 
-## 4. Conditions de sortie de M0
+## 5. Conditions de sortie de M0
 
 M0 est considéré validé lorsque :
 1. La proposition OpenSpec `m0-architecture-cadrage` est revue et validée (`openspec validate --strict` OK).

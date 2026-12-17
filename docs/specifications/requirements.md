@@ -62,6 +62,17 @@ Ce document recense les exigences fonctionnelles (FR) et non fonctionnelles (NFR
 | FR-27 | Chaque exécution SHALL être traçable de bout en bout (workflow, étapes, agents, LLM, outils) et mesurable en latence, tokens et coût. | `observability-evaluation` |
 | FR-28 | Les prompts SHALL être versionnés et les agents évalués hors ligne et en ligne. | `observability-evaluation` |
 
+### 1.7 Ingestion GitHub (M1)
+
+| ID | Exigence | Capacité |
+|---|---|---|
+| FR-29 | Le système SHALL recevoir les webhooks GitHub via un point d'entrée HTTP conservant le corps brut et vérifier la signature HMAC SHA-256 avant tout parsing. | `github-integration` |
+| FR-30 | Le système SHALL valider strictement en-têtes et payload et refuser les requêtes malformées ou les dépôts/installations non autorisés. | `github-integration` |
+| FR-31 | Le système SHALL activer une Issue selon une politique opt-in par label dédié configurable par dépôt, sur événements `issues` déclenchants. | `github-integration` |
+| FR-32 | Le système SHALL normaliser l'Issue en snapshot borné en traitant son contenu comme non fiable, et garantir l'idempotence des livraisons et l'unicité par Issue. | `github-integration` |
+| FR-33 | Le système SHALL persister atomiquement livraison, intake et événement `WorkflowRequested.v1` dans l'outbox PostgreSQL, sans créer de `WorkflowRun` en M1. | `github-integration` |
+| FR-34 | Le système SHALL journaliser les traitements et refus avec corrélation, sans secret ni contenu d'Issue, et retourner des codes HTTP explicites. | `github-integration` |
+
 ## 2. Exigences non fonctionnelles
 
 ### 2.1 Sécurité

@@ -82,3 +82,19 @@ Vocabulaire canonique partagé par le produit, la documentation, le code et les 
 | Décision de politique | `PolicyDecision` | Résultat auditable d'une évaluation : autoriser, refuser ou exiger une approbation, avec règle et motif. |
 | Journal d'audit | `AuditLog` | Journal append-only chaîné par hash des commandes, transitions, décisions et appels d'outils. |
 | Fournisseur approuvé | `ApprovedProvider` | Fournisseur LLM ou destination réseau autorisé pour une classification de données donnée. |
+
+## Ingestion GitHub (M1)
+
+| Terme | Identifiant | Définition |
+|---|---|---|
+| Livraison de webhook | `WebhookDelivery` | Enregistrement d'une réception webhook GitHub authentifiée et de son résultat terminal (acceptée, ignorée, doublon, refusée). |
+| Identifiant de livraison | `DeliveryId` | Valeur de `X-GitHub-Delivery`, clé d'idempotence d'une livraison. |
+| Intake d'Issue | `IssueIntake` | Décision d'acceptation d'une Issue activée, accompagnée du snapshot normalisé et prête pour `WorkflowRequested`. |
+| Snapshot d'Issue | `IssueSnapshot` | Vue bornée et immuable d'une Issue (titre, corps, auteur, labels, état, URL, dates) ; le contenu textuel est non fiable. |
+| Dépôt enregistré | `RegisteredRepository` | Configuration autorisée d'un dépôt : installation, branche par défaut, label d'activation, état actif, version de politique. |
+| Label d'activation | `ActivationLabel` | Label GitHub dédié (défaut `specflow`, configurable par dépôt) dont la présence déclenche l'activation d'une Issue. |
+| Politique d'activation | `ActivationPolicy` | Ensemble des règles d'éligibilité : actions déclenchantes, état de l'Issue, label, dépôt/installation. |
+| Décision d'activation | `ActivationDecision` | Résultat motivé de l'évaluation d'activation (`activated`, raison, label, version de politique). |
+| Demande de workflow | `WorkflowRequested` | Événement versionné `WorkflowRequested.v1` écrit dans l'outbox pour préparer le `WorkflowRun` futur ; jamais créé dans M1. |
+| Signataire webhook | `WebhookSignature` | En-tête `X-Hub-Signature-256` (`sha256=<hex>`) vérifié par HMAC SHA-256 sur le corps brut. |
+| Secret de webhook | `WebhookSecret` | Secret partagé avec GitHub pour signer les livraisons ; courant et précédent pendant une rotation. |

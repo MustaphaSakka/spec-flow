@@ -2,7 +2,7 @@
 
 **Plateforme multi-agent de développement logiciel pilotée par les spécifications (Spec-Driven Development), de la GitHub Issue à la Pull Request.**
 
-> Statut : **M0 — Cadrage architectural**. Ce dépôt contient le socle documentaire, les décisions d'architecture et les spécifications de capacités. Aucun agent, orchestrateur, endpoint ou code d'application n'est implémenté à ce stade. La phase M1 ne démarre qu'après validation explicite de M0.
+> Statut : **M0 — Cadrage architectural validé ; M1 — proposition en revue**. Ce dépôt contient le socle documentaire, les décisions d'architecture et les spécifications de capacités. Aucun agent, orchestrateur, endpoint ou code d'application n'est implémenté à ce stade. L'implémentation M1 ne démarre qu'après validation explicite de sa proposition OpenSpec.
 
 ## Vision
 
@@ -83,6 +83,8 @@ GitHub Issue ──▶ [ Ingestion ] ──▶ Orchestrateur (machine à états 
 | [`docs/specifications/`](docs/specifications/requirements.md) | Exigences, principes et cycle SDD, contrat des artefacts |
 | [`docs/domain/`](docs/domain/bounded-contexts.md) | Bounded contexts, langage ubiquitaire, modèle de domaine |
 | [`docs/architecture/`](docs/architecture/overview.md) | Architecture cible, C4 (contexte, conteneurs, composants), agents, observabilité, questions ouvertes |
+| [`docs/architecture/github-integration.md`](docs/architecture/github-integration.md) | Module M1 d'ingestion GitHub : domaine, ports, contrats, diagrammes de séquence, tests |
+| [`docs/integrations/github-app.md`](docs/integrations/github-app.md) | Configuration GitHub App, permissions, webhooks, signature et rotation des secrets |
 | [`docs/workflows/`](docs/workflows/state-machine.md) | Machine à états, transitions, persistance, reprise, idempotence |
 | [`docs/security/`](docs/security/threat-model.md) | Modèle de menace, gouvernance, politiques d'approbation |
 | [`docs/adr/`](docs/adr/README.md) | Décisions architecturales (contexte, décision, alternatives, conséquences) |
@@ -103,4 +105,8 @@ Workflow : toute évolution ultérieure passe par une proposition OpenSpec (`pro
 
 ## Points restant à arbitrer
 
-Les hypothèses et décisions ouvertes sont listées dans [`docs/architecture/open-questions.md`](docs/architecture/open-questions.md) (runtime de sandbox, fournisseurs LLM et résidence des données, authentification des approbateurs, stockage objet, seuils de risque par défaut, plateforme d'évaluation). Aucune ne bloque la validation de M0 ; elles devront être tranchées avant les phases concernées.
+Les hypothèses et décisions ouvertes sont listées dans [`docs/architecture/open-questions.md`](docs/architecture/open-questions.md) (runtime de sandbox, fournisseurs LLM et résidence des données, authentification des approbateurs, stockage objet, seuils de risque par défaut, plateforme d'évaluation). OQ-08, OQ-09 et OQ-13 sont tranchées en M1 (ADR-0013, ADR-0014) ; OQ-15 (ré-exécution après workflow terminé) et OQ-16 (configuration du registre des dépôts) restent ouvertes. Aucune ne bloque la validation de M0 ; elles devront être tranchées avant les phases concernées.
+
+## M1 — Intégration GitHub (proposition)
+
+La proposition OpenSpec `openspec/changes/m1-github-integration/` et la documentation associée (`docs/architecture/github-integration.md`, `docs/integrations/github-app.md`, ADR-0012 à 0014) sont prêtes pour revue. **Aucun code n'est implémenté** : l'implémentation commence après validation explicite de la proposition.

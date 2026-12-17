@@ -149,7 +149,38 @@ Modèle tactique par bounded context : agrégats (racines), entités internes, v
 
 **Value objects** : `Severity`, `FindingCategory`, `QualityGateResult` (`gateId`, `outcome`, `details`, `waiver?`), `CoverageReport`.
 
-## 7. Governance (support)
+## 7. GitHub Integration (support, M1)
+
+### Agrégat racine : `WebhookDelivery`
+
+| Élément | Type | Description |
+|---|---|---|
+| `deliveryId` | `DeliveryId` | Identifiant `X-GitHub-Delivery`, clé unique d'idempotence. |
+| `eventType`, `action` | `str`, `str?` | Type d'événement GitHub et action éventuelle. |
+| `repositoryId?`, `installationId?` | `int?` | Contexte GitHub si le payload est exploitable. |
+| `payloadHash` | `PayloadHash` | SHA-256 du corps brut, pour audit sans conservation du contenu. |
+| `outcome` | `DeliveryOutcome` | `ACCEPTED_FOR_WORKFLOW`, `IGNORED`, `DUPLICATE`, `REJECTED_POLICY`, `REJECTED_AUTH`. |
+| `reasonCode?` | `str?` | Motif normalisé (ex. `activation_label_absent`, `repository_not_allowed`). |
+| `intakeId?` | `IntakeId?` | Intake associé le cas échéant. |
+| `receivedAt`, `processedAt` | `Instant` | Horodatage de réception et de traitement. |
+
+**Invariants** : **INV-GI-1** enregistrée seulement après vérification de signature réussie ; **INV-GI-2** `deliveryId` unique, résultat terminal ; **INV-GI-3** le payload brut et les secrets ne sont jamais stockés.
+
+### Agrégat racine : `IssueIntake`
+
+`id` (`IntakeId`), `repository` (`RepositoryRef`), `installationId`, `issue` (`IssueSnapshot`), `activation` (`ActivationDecision`), `idempotencyKey` (`github:issue:{repositoryId}:{issueNumber}`), `sourceDeliveryId`, `status` (`ACCEPTED_FOR_WORKFLOW`), `createdAt`. Événements : `IssueIntakeRecorded`, `WorkflowRequested`.
+
+**Entité de configuration** : `RegisteredRepository` (`repositoryId`, `installationId`, `fullName`, `defaultBranch`, `activationLabel`, `active`, `policyVersion`).
+
+**Value objects** : `RepositoryId`, `InstallationId`, `IssueNumber`, `DeliveryId`, `LabelName`, `RepositoryRef`, `IssueSnapshot` (`issueId`, `number`, `title`, `body`, `authorLogin`, `labels`, `state`, `htmlUrl`, `timestamps`, `contentHash`), `ActivationPolicy`, `ActivationDecision`, `PayloadHash` (`sha256:...`).
+
+**Invariants** :
+- **INV-GI-4** : un intake n'existe que pour une Issue ouverte d'un dépôt actif avec installation/application conformes et label d'activation présent sur une action déclenchante (`opened`, `labeled`, `reopened`).
+- **INV-GI-5** : au plus un intake par `(repositoryId, issueNumber)`.
+- **INV-GI-6** : les textes de l'Issue (titre, corps, labels) sont des données non fiables, jamais interprétées ni exécutées.
+- **INV-GI-7** : livraison, intake et événement `WorkflowRequested` sont écrits atomiquement ; un `WorkflowRequested` référence exactement un intake.
+
+## 8. Governance (support)
 
 - `Policy` (racine versionnée) : règles d'outils par agent, seuils de risque, portes d'approbation, portes qualité, classification des données, destinations réseau. Invariants : **INV-GOV-1** une politique publiée est immuable et versionnée ; **INV-GOV-2** toute `PolicyDecision` référence la version de politique utilisée et les entrées évaluées.
 - `AuditEntry` (append-only) : `sequence`, `occurredAt`, `actor` (humain ou agent + invocation), `action`, `subject`, `outcome`, `previousHash`, `entryHash`. Invariants : **INV-GOV-3** chaîne de hachage vérifiable ; **INV-GOV-4** aucune mise à jour ni suppression.

@@ -1,6 +1,6 @@
 # Bounded Contexts
 
-SpecFlow est modélisé en **Domain-Driven Design**. Le domaine est découpé en six bounded contexts métier et deux contextes de support transverses. Chaque bounded context correspond à un module du monolithe et à une capacité OpenSpec.
+SpecFlow est modélisé en **Domain-Driven Design**. Le domaine est découpé en sept bounded contexts métier/support et deux contextes transverses. Chaque bounded context correspond à un module du monolithe et à une capacité OpenSpec.
 
 ## Vue d'ensemble
 
@@ -12,6 +12,7 @@ SpecFlow est modélisé en **Domain-Driven Design**. Le domaine est découpé en
 | **Human Approval** | Supporting | `human-approval` | Demandes d'approbation, décisions humaines, expiration, révocation |
 | **Code Repository** | Supporting | `code-repository` | Intégration GitHub, espaces de travail isolés, branches, PR |
 | **Quality & Review** | Supporting | `quality-review` | Preuves de tests, revue, portes qualité, traçabilité des exigences |
+| **GitHub Integration** | Supporting (entrant) | `github-integration` | Réception sécurisée des webhooks GitHub, activation des Issues, normalisation, préparation `WorkflowRequested` |
 | **Governance** | Supporting transverse | `governance-security` | Politiques d'outils, classification de risque, décisions de politique, audit |
 | **Observability & Evaluation** | Supporting transverse | `observability-evaluation` | Traces, métriques, coûts, versionnement des prompts, évaluation |
 
@@ -30,6 +31,7 @@ flowchart LR
         HA["Human Approval"]
         CR["Code Repository"]
         QR["Quality &amp; Review"]
+        GI["GitHub Integration"]
     end
     subgraph Transverse["Transverse"]
         GOV["Governance"]
@@ -47,6 +49,8 @@ flowchart LR
     HA -->|"vérifie PolicyRule"| GOV
     QR -->|"PolicyDecision (portes)"| GOV
     CR -->|"vérifie politique d'écriture"| GOV
+    GI -->|"vérifie registre / politique"| GOV
+    GI -.->|"WorkflowRequested.v1 (outbox, M2)"| WF
 
     WF -.->|"traces / événements<br/>(OpenTelemetry, outbox)"| OBS
     AE -.->|"traces / coûts"| OBS
@@ -104,14 +108,23 @@ flowchart LR
 - **Ne possède pas** : la politique des seuils (Governance), la création de PR, la fusion.
 - **Événements clés** : `TestsExecuted`, `EvidenceRecorded`, `ReviewCompleted`, `QualityGateEvaluated`, `QualityGateFailed`.
 
-### 7. Governance (Transverse)
+### 7. GitHub Integration (Supporting, M1)
+
+- **Problème** : recevoir de manière fiable et sécurisée les événements GitHub issus d'Issues, décider de leur activation et préparer la création d'un workflow sans dépendre de l'orchestrateur.
+- **Possède** : `WebhookDelivery` (idempotence des livraisons), `IssueIntake` (snapshot normalisé et décision d'activation), `RegisteredRepository` (registre de dépôts configuré), l'évaluation de la politique d'activation et l'écriture du contrat `WorkflowRequested.v1` dans son outbox.
+- **Ne possède pas** : l'état du workflow (`WorkflowRun`), la création de celui-ci, l'accès sortant à l'API GitHub, l'authentification des humains.
+- **Frontières** : traite tout contenu GitHub comme non fiable ; ne crée aucun `WorkflowRun` en M1 ; communique avec `Workflow` uniquement par l'événement durable `WorkflowRequested.v1` (consommé à partir de M2). Voir ADR-0012 et ADR-0013.
+- **Événements clés** : `IssueIntakeRecorded`, `WorkflowRequested` (outbox), `WebhookDeliveryRejected`.
+- **Capacité OpenSpec** : `github-integration`.
+
+### 8. Governance (Transverse)
 
 - **Problème** : centraliser les politiques de risque, d'outils et de portes pour garantir un comportement homogène et auditable.
 - **Possède** : définitions de politiques versionnées, classification de risque, `PolicyDecision`, journal d'audit append-only, classification des données.
 - **Ne possède pas** : l'exécution des actions gardées, ni le déroulement du workflow.
 - **Événements clés** : `PolicyDecisionRecorded`, `ToolPolicyViolation`, `AuditEntryAppended`.
 
-### 8. Observability & Evaluation (Transverse)
+### 9. Observability & Evaluation (Transverse)
 
 - **Problème** : rendre le système mesurable, débogable et améliorable sans polluer le domaine.
 - **Possède** : traces OpenTelemetry, métriques, logs structurés expurgés, registre de prompts versionnés, jeux d'évaluation et résultats.

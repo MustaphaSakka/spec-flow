@@ -27,6 +27,7 @@ flowchart TB
         SPEC["specification\nartefacts, versions, lignée, validation"]
         HA["human_approval\ndemandes, décisions, révocation"]
         CR["code_repository\nespaces de travail, branches, PR"]
+        GI["github_integration (M1)\nwebhooks signés, activation,\nintake, outbox WorkflowRequested"]
         QR["quality_review\nevidence, revue, portes qualité"]
         GOV["governance\npolitiques, risque, audit"]
         OBS["observability_evaluation\ntélémétrie, prompts, évaluations"]
@@ -44,11 +45,13 @@ flowchart TB
 
     HTTP --> WF
     HTTP --> HA
+    HTTP --> GI
     CLI --> WF
     CLI --> HA
     SCHED --> WF
     SCHED --> AE
 
+    GI -.->|"WorkflowRequested.v1 (outbox)"| WF
     WF --> AE
     WF --> SPEC
     WF --> HA
@@ -97,6 +100,8 @@ src/specflow/
     domain/ application/ adapters/
   code_repository/
     domain/ application/ adapters/   # adaptateur GitHub, workspaces
+  github_integration/              # M1 : webhooks signés, activation, intake, outbox WorkflowRequested
+    domain/ application/ adapters/
   quality_review/
     domain/ application/ adapters/   # runner de tests, revue
   governance/
@@ -167,6 +172,8 @@ Règles de dépendance vérifiées par des tests d'architecture :
 Le contrat détaillé des huit agents est dans [`agents.md`](agents.md).
 
 ## 6. Flux nominal (vue dynamique)
+
+> M1 : l'ingestion `github_integration` (webhook signé, activation par label, intake, outbox `WorkflowRequested.v1`) est décrite en détail dans [`github-integration.md`](github-integration.md). Le flux ci-dessous couvre la cible complète ; la création du `WorkflowRun` à partir de l'outbox sera implémentée en M2.
 
 ```mermaid
 sequenceDiagram
