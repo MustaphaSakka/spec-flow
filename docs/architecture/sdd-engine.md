@@ -314,3 +314,43 @@ Contraintes : `UNIQUE(artifact_id, version_number)`, `UNIQUE(artifact_id, conten
 ## 12. Ce qui n'est pas décidé ici
 
 OQ-17 (compatibilité et évolution des schémas / Markdown exact), OQ-18 (fournisseur et contrat d'analyse sémantique), OQ-19 (profondeur exacte de couverture et rétractation), OQ-20 (administration des schémas/profils/règles). Prérequis d'implémentation : OQ-03 stockage objet, OQ-04 identité des approbateurs, OQ-05 seuils/approbations, OQ-06 rétention.
+
+## 13. Implémentation M2 et traçabilité des tests
+
+Implémentation dans `src/specflow/specification/` (domaine pur, application, adaptateurs, bootstrap), migration Alembic `0002_m2_specification_engine` (schéma `specification`). Choix d'implémentation minimaux assumés, sans trancher les OQ :
+
+- Hash : domaine de séparation `specflow:sdd:v1:<artifactType>:<schemaVersion>\n` + octets canoniques (conforme à la décision M2, précisé dans ADR-0015).
+- `ContentStorePort` : adaptateur système de fichiers adressé par hash pour dev/test ; l'adaptateur S3/objet reste à brancher (OQ-03).
+- `ApprovalGateway` : port + adaptateur en mémoire pour tests ; `Human Approval` n'est pas implémenté (périmètre M3+).
+- `SemanticAnalysisPort` : port optionnel sans fournisseur LLM branché (OQ-18).
+- Schémas et profils intégrés v1 ; l'administration (OQ-20) et la politique d'évolution (OQ-17) restent ouvertes.
+- Les `ValidationReport` sont persistés dans `validation_reports`/`validation_findings` ; le type d'artefact `VALIDATION_REPORT` est catalogué pour l'avenir.
+
+| Exigence M2 | Tests principaux |
+|---|---|
+| Catalogue et profils | `tests/unit/specification/domain/test_catalog_and_contracts.py`, `test_engine_additional.py::test_optional_artifact_types_may_be_absent...`, `test_unknown_schema_version_and_not_applicable_approval` |
+| Identité stable et versions immuables | `test_domain_artifacts.py::test_artifact_versions_are_immutable...`, `test_engine_core.py::test_propose_version_lifecycle...` |
+| Format canonique et hash | `test_canonicalization.py` (tous), `test_domain_artifacts.py::test_hash_is_deterministic_and_domain_separated` |
+| Cycle de vie contrôlé | `test_domain_artifacts.py::test_lifecycle_transitions...`, `test_new_approved_version...`, `test_engine_core.py::test_structural_business...` |
+| Modes d'approbation | `test_engine_core.py::test_human_approval...`, `test_policy_auto_approval...`, `test_engine_additional.py::test_unknown_schema_version_and_not_applicable_approval` |
+| Approbation liée au hash | `test_engine_core.py::test_human_approval...` (hash mismatch, expiration, révocation), `test_approval_binding_validity...` |
+| Invalidation / réapprobation | `test_engine_core.py::test_human_approval...`, `test_artifact_approval_invalidation...` |
+| Validation structurelle | `test_engine_core.py::test_structural_business_and_report_immutability`, `test_domain_artifacts.py::test_business_rules_are_deterministic` |
+| Dépendances et profil | `test_engine_core.py::test_dependency_profile_validation...`, `test_cross_scope_dependency_and_dependency_cycle...`, `test_engine_additional.py::test_optional_artifact_types...` |
+| Validation métier versionnée | `test_engine_additional.py::test_versioned_rule_set_changes_validation_outcome`, `test_domain_artifacts.py::test_business_rules_are_deterministic` |
+| Analyse sémantique consultative | `test_engine_core.py::test_semantic_analysis_is_consultative_only` |
+| Rapport de validation immuable | `test_domain_artifacts.py::test_semantic_advisory_models...`, `test_engine_core.py::test_structural_business...`, `test_postgres_specification_engine.py::test_full_engine_flow...` |
+| Graphe de traçabilité / identifiants | `test_domain_artifacts.py::test_trace_elements_extraction...`, `test_engine_traceability.py` |
+| Couverture / tâches orphelines | `test_domain_artifacts.py::test_coverage_computation...`, `test_engine_traceability.py::test_traceability_matrix...`, `test_engine_additional.py::test_task_orphan_rule...` |
+| Références externes | `test_engine_core.py::test_queries_external_reference...`, `test_engine_traceability.py` |
+| Propagation d'obsolescence | `test_domain_artifacts.py::test_staleness_is_derived...`, `test_engine_core.py::test_policy_auto_approval_and_supersession...`, `test_postgres_specification_engine.py::test_supersession_and_staleness_propagation...` |
+| Contrats agents | `test_engine_core.py::test_propose_version_lifecycle...`, `test_propose_rejects_unauthorized...`, `test_engine_traceability.py::test_traceability_matrix...` |
+| Permissions par rôle | `test_engine_core.py::test_create_scope_permissions...`, `test_propose_rejects_unauthorized_producer...`, `test_queries_external_reference...`, `test_human_approval...` |
+| Idempotence / concurrence | `test_engine_core.py::test_propose_version_lifecycle...`, `test_postgres_specification_engine.py::test_optimistic_concurrency...`, `test_full_engine_flow...` |
+| Transactionnalité et outbox | `test_engine_core.py::test_outbox_failure...`, `test_postgres_specification_engine.py::test_transaction_rollback_and_orphan_content_gc`, `test_full_engine_flow...` |
+| Événements versionnés | `test_full_engine_flow...`, `test_policy_auto_approval...`, `test_engine_traceability.py` |
+| Frontière Human Approval / Workflow | `test_engine_core.py::test_human_approval...`, `tests/architecture/test_specification_boundaries.py` |
+| Contenus non fiables / injections | `test_engine_core.py::test_structural_business...` (HTML), `test_engine_additional.py::test_prompt_injection_text_is_data...` |
+| Audit append-only | `test_engine_core.py::test_propose_version_lifecycle...`, `test_postgres_specification_engine.py::test_full_engine_flow...` (chaîne + altération) |
+| Stockage de contenu et intégrité | `test_engine_core.py::test_validation_detects_content_integrity_failure`, `test_postgres_specification_engine.py::test_content_store_integrity_and_corruption_failure`, `test_engine_additional.py::test_filesystem_content_store_behaviour` |
+| Indépendance OpenSpec | `tests/architecture/test_specification_boundaries.py`, `import-linter` (8 contrats) |

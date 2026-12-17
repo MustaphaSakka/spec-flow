@@ -6,13 +6,18 @@ from logging.config import fileConfig
 from alembic import context
 from sqlalchemy import create_engine, pool
 
-from specflow.github_integration.adapters.outbound.persistence.tables import metadata
+from specflow.github_integration.adapters.outbound.persistence.tables import (
+    metadata as github_metadata,
+)
+from specflow.specification.adapters.outbound.persistence.tables import (
+    metadata as specification_metadata,
+)
 
 config = context.config
 if config.config_file_name is not None:
     fileConfig(config.config_file_name)
 
-target_metadata = metadata
+target_metadata = [github_metadata, specification_metadata]
 
 
 def _database_url() -> str:

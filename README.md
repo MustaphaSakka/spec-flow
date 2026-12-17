@@ -2,7 +2,7 @@
 
 **Plateforme multi-agent de développement logiciel pilotée par les spécifications (Spec-Driven Development), de la GitHub Issue à la Pull Request.**
 
-> Statut : **M0 — validé et archivé ; M1 — implémenté** (archivage OpenSpec en attente de revue) ; **M2 — Production SDD Engine : cadrage en revue** (aucun code). Aucun orchestrateur, agent ni appel LLM n'est implémenté.
+> Statut : **M0 — validé et archivé ; M1 — implémenté** (archivage OpenSpec en attente de revue) ; **M2 — Production SDD Engine : implémenté** (revue et archivage OpenSpec en attente). Aucun orchestrateur, agent ni appel LLM n'est implémenté.
 
 ## Vision
 
@@ -126,3 +126,9 @@ Commandes de contrôle : `uv run pytest`, `uv run ruff check src tests migration
 La proposition `openspec/changes/m2-production-sdd-engine/` définit le moteur SDD indépendant d'OpenSpec : catalogue canonique d'artefacts (PRD, Functional/Technical Specification, Architecture Document, Implementation Plan, Task, Validation Report), format JSON canonique et stockage adressé par hash, cycle `DRAFT → VALIDATED → APPROVED → SUPERSEDED`, validation structurelle/dépendances/métier déterministe + analyse sémantique LLM consultative, graphe de traçabilité exigence → preuve, approbations liées au hash via Human Approval, contrats agents avec idempotence/provenance et propagation d'obsolescence.
 
 Documents : [`docs/architecture/sdd-engine.md`](docs/architecture/sdd-engine.md), [`docs/specifications/sdd-artifacts.md`](docs/specifications/sdd-artifacts.md), ADR-0015 à ADR-0019, [`docs/roadmap.md`](docs/roadmap.md). **Aucun code applicatif, migration, endpoint, agent ou orchestrateur n'est inclus dans M2 ; validation M2 requise avant implémentation.**
+
+## M2 — Production SDD Engine (implémentation)
+
+Implémenté dans `src/specflow/specification/` conformément à `openspec/changes/m2-production-sdd-engine/` : canonicalisation `SPEC-CANON-JSON v1` et hash SHA-256 avec séparation de domaine type/schema, catalogue JSON Schema 2020-12 + contrats Pydantic, agrégats `SpecificationScope`, `Artifact` (versions, cycle `DRAFT → VALIDATED → APPROVED → SUPERSEDED`, `ApprovalBinding`), `ValidationReport`, `ExternalReference`, `TraceLink`, validations déterministes + analyse sémantique consultative, graphe de traçabilité/couverture, propagation `STALE`, services applicatifs agents idempotents/concurrence optimiste, persistance PostgreSQL + contenu adressé par hash + outbox + audit chaîné, migration `0002_m2_specification_engine`.
+
+Limites assumées : `Human Approval` n'est pas implémenté (port + adaptateur en mémoire pour tests), stockage objet réel non branché (adaptateur système de fichiers pour dev/test), aucune API HTTP d'administration, aucun agent/orchestrateur. Voir `docs/architecture/sdd-engine.md` §13.

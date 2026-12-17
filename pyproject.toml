@@ -15,6 +15,7 @@ dependencies = [
     "sqlalchemy>=2.0,<2.1",
     "psycopg[binary]>=3.2,<4",
     "alembic>=1.13,<2",
+    "jsonschema>=4.23,<5",
 ]
 
 [dependency-groups]
@@ -26,6 +27,7 @@ dev = [
     "ruff>=0.6,<1",
     "mypy>=1.11,<2",
     "import-linter>=2.0,<3",
+    "types-jsonschema>=4.26.0.20261006",
 ]
 
 [tool.hatch.build.targets.wheel]
@@ -113,4 +115,66 @@ layers = [
     "specflow.github_integration.adapters",
     "specflow.github_integration.application",
     "specflow.github_integration.domain",
+]
+
+[[tool.importlinter.contracts]]
+id = "specification-domain-is-pure"
+name = "Le domaine specification ne dépend d'aucun framework, ni des couches externes"
+type = "forbidden"
+source_modules = ["specflow.specification.domain"]
+forbidden_modules = [
+    "fastapi",
+    "starlette",
+    "pydantic",
+    "pydantic_settings",
+    "sqlalchemy",
+    "alembic",
+    "psycopg",
+    "httpx",
+    "jsonschema",
+    "github",
+    "openai",
+    "anthropic",
+    "specflow.specification.application",
+    "specflow.specification.adapters",
+    "specflow.specification.bootstrap",
+    "specflow.github_integration",
+    "specflow.bootstrap",
+]
+
+[[tool.importlinter.contracts]]
+id = "specification-application-ignores-adapters"
+name = "L'application specification ne dépend ni des adaptateurs ni du bootstrap"
+type = "forbidden"
+source_modules = ["specflow.specification.application"]
+forbidden_modules = [
+    "fastapi",
+    "starlette",
+    "sqlalchemy",
+    "alembic",
+    "psycopg",
+    "httpx",
+    "jsonschema",
+    "github",
+    "specflow.specification.adapters",
+    "specflow.specification.bootstrap",
+    "specflow.github_integration",
+    "specflow.bootstrap",
+]
+
+[[tool.importlinter.contracts]]
+id = "specification-adapters-ignore-bootstrap"
+name = "Les adaptateurs specification ne dépendent pas du bootstrap"
+type = "forbidden"
+source_modules = ["specflow.specification.adapters"]
+forbidden_modules = ["specflow.specification.bootstrap", "specflow.github_integration", "specflow.bootstrap"]
+
+[[tool.importlinter.contracts]]
+id = "specification-layers"
+name = "Couches hexagonales du module specification"
+type = "layers"
+layers = [
+    "specflow.specification.adapters",
+    "specflow.specification.application",
+    "specflow.specification.domain",
 ]

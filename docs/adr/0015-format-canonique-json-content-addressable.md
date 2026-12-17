@@ -12,7 +12,7 @@ Le Production SDD Engine doit produire des artefacts vérifiables, immuables et 
 - **Format canonique de persistance et de hash** : `SPEC-CANON-JSON v1`, sous-ensemble strict et documenté de JSON canonique — UTF-8 sans BOM, chaînes NFC, clés triées, aucun doublon de clé, séparateurs/échappements minimaux, nombres limités aux entiers signés (pas de flottants, NaN, Infinity), profondeur et tailles bornées.
 - **Markdown restreint** uniquement dans les champs texte (présentation) : pas de HTML brut ni de script ; Markdown n'est jamais le format canonique.
 - **Schémas** : JSON Schema 2020-12 versionné par `(artifactType, schemaVersion)`, immuable ; contrats Pydantic v2 aux frontières avec tests de parité.
-- **Empreinte** : `contentHash = "sha256:<hex>"` sur les octets canoniques ; `ArtifactRef` inclut `schemaVersion`, `version`, `contentHash`.
+- **Empreinte** : `contentHash = "sha256:<hex>"` sur un préfixe de séparation de domaine `specflow:sdd:v1:<artifactType>:<schemaVersion>\n` suivi des octets canoniques ; `ArtifactRef` inclut `schemaVersion`, `version`, `contentHash`.
 - **Stockage** : métadonnées et graphe dans PostgreSQL (`specification`), contenus et pièces jointes dans un magasin adressé par hash derrière `ContentStorePort` (`sha256/<hex>`). Écriture idempotente avant transaction, vérification du hash à la lecture, GC des orphelins.
 
 ## Alternatives considérées

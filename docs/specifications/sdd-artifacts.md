@@ -1,6 +1,6 @@
 # Catalogue des artefacts SDD (Production SDD Engine)
 
-Catalogue canonique du **Production SDD Engine** (M2). Format de persistance et de hash : **JSON canonique `SPEC-CANON-JSON v1`** (voir [`ADR-0015`](../adr/0015-format-canonique-json-content-addressable.md)). Les schémas sont définis en **JSON Schema 2020-12** versionnés ; les contrats de commande/requête Pydantic v2 miroitent les schémas (parité testée). Les textes riches utilisent un **sous-ensemble Markdown restreint** (sans HTML brut, script ni URL exécutable) à l'intérieur de champs chaîne.
+Catalogue canonique du **Production SDD Engine** (M2). Format de persistance et de hash : **JSON canonique `SPEC-CANON-JSON v1`** (voir [`ADR-0015`](../adr/0015-format-canonique-json-content-addressable.md)). Le hash implémenté est `sha256` sur le préfixe de séparation de domaine `specflow:sdd:v1:<artifactType>:<schemaVersion>\n` suivi des octets canoniques. Les schémas sont définis en **JSON Schema 2020-12** versionnés ; les contrats de commande/requête Pydantic v2 miroitent les schémas (parité testée). Les textes riches utilisent un **sous-ensemble Markdown restreint** (sans HTML brut, script ni URL exécutable) à l'intérieur de champs chaîne.
 
 Ce document est la référence de conception M2 ; les schémas JSON Schema définitifs sont un livrable d'implémentation (tâche 1.3).
 
