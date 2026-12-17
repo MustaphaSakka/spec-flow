@@ -91,7 +91,7 @@ stateDiagram-v2
 ## 9. Découpage M3.1 / M3.2 et testabilité
 
 - **M3.1** = Event Delivery + Workflow Orchestrator. Entièrement testable **sans Human Approval réel** : moteur M2 réel (commandes/requêtes existantes, `InMemoryApprovalGateway` de test), `StepExecutor` stub déterministe, événements `Approval*` synthétiques injectés via l'outbox de test dans l'inbox, aucun code `human_approval`. Les scénarios d'expiration/révocation sont simulés par ces événements/stubs ; le pont M2 réel est couvert en M3.2.
-- **M3.2** = Human Approval + adaptateurs/ponts. N'altère pas les responsabilités : M2 reste propriétaire des artefacts/liaisons (seule extension additive `ExpireApprovalBinding`, ADR-0024, soumise à validation), Human Approval des demandes/décisions, Workflow de l'état. Prérequis M3.2 : décision ADR-0024 (ou repli) + OQ-04/OQ-05.
+- **M3.2** = Human Approval + adaptateurs/ponts. N'altère pas les responsabilités : M2 reste propriétaire des artefacts/liaisons (seule extension additive `ExpireApprovalBinding`, ADR-0024 acceptée comme exception autorisée), Human Approval des demandes/décisions, Workflow de l'état. **M3.1 ne dépend ni n'importe le module `human_approval`** ; **M3.2 dépend explicitement de la livraison d'ADR-0024** (commande + tests de non-régression) et des ports OQ-04/OQ-05.
 
 ## 10. Observabilité et tests attendus
 

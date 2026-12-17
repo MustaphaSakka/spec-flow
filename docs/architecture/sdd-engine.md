@@ -317,7 +317,7 @@ OQ-17 (compatibilité et évolution des schémas / Markdown exact), OQ-18 (fourn
 
 ## 13. Implémentation M2 et traçabilité des tests
 
-> **Intégration M3** : l'expiration post-approbation d'une liaison est prévue via l'extension additive `ExpireApprovalBinding` (ADR-0024, proposée) qui utilise l'invalidation `EXPIRED` déjà supportée par le domaine ; les commandes existantes (`RequestArtifactApproval`, `ApplyApprovalDecision`, `RevokeApproval`) restent inchangées. Le pont M3 résout `artifact_version_id` via `GetArtifact` ; aucune dépendance de domaine M3 n'est introduite dans M2.
+> **Intégration M3** : l'expiration post-approbation d'une liaison est prévue via l'extension additive `ExpireApprovalBinding` (ADR-0024, **acceptée** comme exception autorisée à la non-modification fonctionnelle de M2) qui utilise l'invalidation `EXPIRED` déjà supportée par le domaine ; les commandes existantes (`RequestArtifactApproval`, `ApplyApprovalDecision`, `RevokeApproval`) restent inchangées. Le pont M3 résout `artifact_version_id` via `GetArtifact` ; aucune dépendance de domaine M3 n'est introduite dans M2.
 
 Implémentation dans `src/specflow/specification/` (domaine pur, application, adaptateurs, bootstrap), migration Alembic `0002_m2_specification_engine` (schéma `specification`). Choix d'implémentation minimaux assumés, sans trancher les OQ :
 

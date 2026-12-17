@@ -59,13 +59,14 @@ sequenceDiagram
 ```
 
 - **Adaptateur `ApprovalGateway`** (infrastructure/composition root) : `request_approval` crée une demande `ARTIFACT` idempotente (`artifact-approval:{artifact_id}:{version}:{content_hash}:{policy_version}`) ; `get_decision` retourne la décision si elle existe. Contrats M2 inchangés.
+- **Prérequis M3.2** : livraison de `ExpireApprovalBinding` dans M2 (ADR-0024) avec ses tests de non-régression ; aucune autre modification fonctionnelle de M2 n'est autorisée.
 - **Pont SDD** (`specification.approval_bridge` consumer) : consomme les événements `Approval*` ciblant `ARTIFACT` ; résout `artifact_version_id` via la requête publiée `GetArtifact` (M2 n'expose que le numéro de version dans `ArtifactRef`) puis met le mapping en cache local si utile ; appelle `ApplyApprovalDecision`, `RevokeApproval` ou `ExpireApprovalBinding` (acteur `SYSTEM`) ; retries/DLQ via Event Delivery ; aucune boucle (les événements M2 ne sont pas reconsumés par le pont).
 - **Mapping expiration/révocation** :
   - `ApprovalGranted` → `ApplyApprovalDecision(APPROVED)` → M2 `ArtifactApproved`.
   - `ApprovalRejected` → `ApplyApprovalDecision(REJECTED)` → M2 enregistre le rejet, artefact reste `VALIDATED` (le workflow réagit à `ApprovalRejected` pour la révision).
   - `ApprovalRevoked` → `RevokeApproval` → M2 `ApprovalBindingInvalidated` statut `REVOKED`.
   - `ApprovalExpired` avant décision : aucune liaison M2 (demande restée `PENDING`) — aucun appel SDD ; le workflow réagit à `ApprovalExpired` (cible `ARTIFACT`/`WORKFLOW_GATE`).
-  - `ApprovalExpired` après approbation : appel à l'**extension additive M2 `ExpireApprovalBinding`** (ADR-0024, soumise à validation explicite) → M2 passe la liaison à `EXPIRED` et émet `ApprovalBindingInvalidated` statut `EXPIRED`, jamais `REVOKED`. **Ne pas appeler `RevokeApproval` pour une expiration.** Repli si ADR-0024 est refusé : ne pas muter M2, laisser la validité dérivée (`approval_valid_at`) expirer et faire consommer `ApprovalExpired` directement par le workflow (écart de statut stocké documenté).
+  - `ApprovalExpired` après approbation : appel à l'**extension additive M2 `ExpireApprovalBinding`** (ADR-0024, **acceptée** comme exception additive autorisée à la non-modification de M2) → M2 passe la liaison à `EXPIRED` et émet `ApprovalBindingInvalidated` statut `EXPIRED`, jamais `REVOKED`. **Ne pas appeler `RevokeApproval` pour une expiration.**
 
 ## 7. Gates de workflow et distinction des statuts
 

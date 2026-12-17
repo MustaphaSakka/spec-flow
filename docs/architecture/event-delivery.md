@@ -116,7 +116,7 @@ sequenceDiagram
     end
 ```
 
-- **At-least-once** : un événement peut être remis/traité plusieurs fois ; les effets sont idempotents (unique inbox, clés métier, transitions conditionnelles, contraintes uniques).
+- **At-least-once** : un événement peut être remis/traité plusieurs fois ; les effets sont idempotents (unique inbox, clés métier, transitions conditionnelles, contraintes uniques). Toute purge est désactivée par défaut jusqu'à validation de la politique de rétention (OQ-06 : aucune durée arbitraire définie en M3).
 - **Preuve de la transaction de remise** : le relais lit un lot d'outbox via l'adaptateur producteur avec `FOR UPDATE SKIP LOCKED`, insère les entrées d'inbox (`ON CONFLICT DO NOTHING`) et met à jour `published_at` dans une **seule transaction PostgreSQL** via une connexion partagée par les adaptateurs (le producteur ne commit jamais seul). Crash avant commit → rollback complet (ni inbox ni `published_at`), remise rejouée ; crash après commit → les deux visibles ensemble ; rejeu après réponse incertaine → conflits uniques ignorés, `mark_published` idempotent. Les lignes M1/M2 existantes avec `published_at IS NULL` constituent un backlog à rattraper ; M1 n'ayant pas d'index sur `published_at`, le relais lit par lots bornés (index additif optionnel hors M3).
 - **Fencing (jeton monotone)** : chaque claim incrémente `lease_epoch` ; le worker exécute ses effets métier dans une transaction qui se termine par `UPDATE eventing.inbox_messages SET status='PROCESSED' ... WHERE id=:id AND status='PROCESSING' AND lease_owner=:owner AND lease_epoch=:epoch`. Si le lease a été repris (epoch supérieur), aucune ligne n'est modifiée : le worker lève `LeaseLostError` et rollback l'ensemble (agrégats, outbox, inbox). Si le worker détient encore le verrou de ligne inbox, un claim concurrent attend la fin de la transaction. Preuve : aucun effet métier n'est visible sans confirmation conditionnelle réussie. Le heartbeat prolonge uniquement `lease_expires_at`.
 - **Validation** : type/version supportés et payload validés avant tout effet ; événement invalide/incompatible → DLQ (permanent), flux non bloqué.
@@ -147,9 +147,18 @@ sequenceDiagram
 
 Logs structurés (`event_id`, `source_module`, `event_type`, `consumer`, `attempt`, `lease_owner`, `correlation_id`, `outcome`), spans OpenTelemetry (`event.relay`, `event.inbox.claim`, `event.consume`), métriques (`outbox_unpublished_count`, `oldest_unpublished_age_seconds`, `inbox_pending_count`, `inbox_processing_oldest_age`, `inbox_retries_total`, `inbox_dead_letters_total`, `lease_expired_total`) et alertes sur seuils (outbox en retard, DLQ, inbox bloquée). Aucun secret ni payload sensible journalisé.
 
-## 9. Rétention et exploitation (décisions OQ-06 bloquantes avant production)
+## 9. Rétention et exploitation (OQ-06 — décision préalable à la production)
 
-Aucun job de purge ne doit être activé avant arbitrage des décisions suivantes :
+**Aucune durée de rétention n'est fixée par M3.** La rétention reste une décision ouverte préalable à la mise en production. **Toute purge automatique est interdite tant que la politique de rétention n'est pas validée.**
+
+Informations nécessaires pour arbitrer les durées :
+- volumes actuels et taux de croissance par table (`outbox_events`, `inbox_messages`, `dead_letters`, `relay_attempts`, workflow, approbations, audit) ;
+- fenêtre maximale de rejeu/relance/indisponibilité du relais et dérive d'horloge tolérée ;
+- obligations d'audit, de conformité et durées légales ; classification des données et PII (identités d'approbateurs) ;
+- coût de stockage, capacités d'archivage et de restauration (RPO/RTO), SLA de traitement des DLQ ;
+- propriétaire, outil, périodicité et procédure de validation de toute purge/archivage.
+
+Contraintes minimales (indépendantes des durées) :
 
 | Élément | Décision minimale requise | Invariant |
 |---|---|---|

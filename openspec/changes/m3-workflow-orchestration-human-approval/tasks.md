@@ -30,7 +30,7 @@
 - [ ] 3.3 Implémenter l'outbox workflow et les événements versionnés (`WorkflowStarted`, `StepScheduled`, `StepAttemptRecorded`, `WorkflowSuspended`, `WorkflowResumed`, `WorkflowEscalated`, `WorkflowCompleted`, `WorkflowFailed`, `WorkflowCancelled`) ; vérifier sérialisation, schémas et absence d'événement sur rollback
 - [ ] 3.4 Implémenter les actions de réconciliation/alertes spécifiques workflow (workflow actif bloqué, durée maximale, étapes sans progression) ; vérifier détection et escalade selon politique
 - [ ] 3.5 Écrire les tests de scénarios de panne 1–10 pour Event Delivery et Orchestrator (crash avant/dans/après traitement, lease expiré, concurrence, DLQ, redémarrage, défaillance PostgreSQL) via Testcontainers
-- [ ] 3.6 Écrire les tests d'architecture/import-linter pour `event_delivery` et `workflow` (domaine pur, application sans adapters, pas d'import croisé de domaines, pas de LLM) ; vérifier les contrats
+- [ ] 3.6 Écrire les tests d'architecture/import-linter pour `event_delivery` et `workflow` (domaine pur, application sans adapters, pas d'import croisé de domaines, pas de LLM) et vérifier que **M3.1 n'importe ni ne dépend du module `human_approval`** ; vérifier les contrats
 
 ## 4. Human Approval — domaine, politiques et identité (M3.2)
 
@@ -44,8 +44,8 @@
 
 ## 5. Intégration SDD Engine ↔ Workflow ↔ Human Approval (M3.2)
 
-- [ ] 5.0 (Prérequis M3.2, sous validation explicite ADR-0024) Implémenter dans M2 la commande additive `ExpireApprovalBinding` (acteur `SYSTEM`, liaison `VALID → EXPIRED`, événement `ApprovalBindingInvalidated` statut `EXPIRED`, idempotence, cible exacte) sans modifier les commandes existantes ; vérifier par tests M2 et pont SDD. Si ADR-0024 est refusé, implémenter et documenter le repli (M2 inchangé, `ApprovalExpired` consommé par le workflow)
-- [ ] 5.2 Implémenter le pont événementiel `Approval*` → commandes M2 (`ApplyApprovalDecision`, `RevokeApproval`, `ExpireApprovalBinding` pour expiration post-approbation ; aucun appel M2 pour expiration avant décision), résolution/cache de `artifact_version_id` via `GetArtifact`, gestion des échecs via retry/DLQ ; vérifier idempotence, sémantique `EXPIRED` non `REVOKED`, absence de boucle
+- [ ] 5.0 (**Prérequis explicite M3.2 — ADR-0024 acceptée**) Implémenter dans M2 la commande additive `ExpireApprovalBinding` (acteur `SYSTEM`, liaison `VALID → EXPIRED`, événement `ApprovalBindingInvalidated` statut `EXPIRED`, idempotence, cible exacte, distinction `EXPIRED`/`REVOKED`) sans modifier les commandes/schémas/payloads existants ; vérifier par les critères d'acceptation ADR-0024 et les tests de non-régression M2 (suite M2 existante verte, `RevokeApproval` toujours `REVOKED`, commandes existantes inchangées) + pont SDD
+- [ ] 5.2 Implémenter le pont événementiel `Approval*` → commandes M2 (`ApplyApprovalDecision`, `RevokeApproval`, `ExpireApprovalBinding` pour expiration post-approbation ; aucun appel M2 pour expiration avant décision), résolution/cache de `artifact_version_id` via `GetArtifact`, gestion des échecs via retry/DLQ ; vérifier idempotence, sémantique `EXPIRED` non `REVOKED`, absence de boucle, et dépendance explicite à ADR-0024 livrée
 - [ ] 5.1 Implémenter l'adaptateur `ApprovalGateway` côté infrastructure (création idempotente de demande `ARTIFACT`, lecture de décision, aucune dépendance de domaine) sans modifier le contrat M2 ; vérifier requêtes/rejeu et mapping décision
 - [ ] 5.3 Brancher les consommateurs/souscriptions (`workflow` sur M1/M2/approval gates, pont SDD sur approval ARTIFACT) et la corrélation `scope_id ↔ workflow_run_id` ; vérifier qu'aucun événement n'est livré deux fois avec effet double
 - [ ] 5.4 Écrire les tests d'intégration de bout en bout avec adaptateurs/stubs déterministes : `WorkflowRequested` → workflow → scope → approbation artificielle (stub) → transition ; puis scénarios Human Approval réels avec fake identity/policy ; vérifier la séparation des statuts artefact/demande/workflow
@@ -56,7 +56,7 @@
 - [ ] 6.1 Écrire les tests de sécurité (injection dans payloads d'événements/artefacts sans contrôle du workflow, secrets absents des logs/outbox, acteurs non autorisés pour approbation/annulation/rejeu/relance) ; vérifier refus et audit
 - [ ] 6.2 Mettre à jour la documentation si des écarts apparaissent (`event-delivery.md`, `workflow-orchestrator.md`, `human-approval.md`, ADR, open-questions, roadmap) et vérifier les liens
 - [ ] 6.3 Exécuter `uv run pytest -q`, `uv run ruff check src tests migrations`, `uv run mypy src`, `uv run lint-imports`, les migrations Alembic sur base PostgreSQL vierge et `openspec validate m3-workflow-orchestration-human-approval --strict` ; consigner les résultats
-- [ ] 6.4 (Après arbitrage OQ-06) Spécifier et implémenter la rétention/archivage par table (outbox, inbox, DLQ, workflow, approval, audit) avec invariants de non-purge des états non terminaux et fenêtres cohérentes ; vérifier qu'aucune purge n'est activée sans valeurs approuvées
+- [ ] 6.4 (OQ-06 — décision préalable à la production, aucune durée fixée en M3) Documenter les informations nécessaires à l'arbitrage des durées et préparer la politique de rétention/archivage par table (outbox, inbox, DLQ, workflow, approval, audit) ; **ne fixer aucune durée arbitraire et interdire toute purge automatique tant que la politique n'est pas validée** ; vérifier qu'aucun job de purge n'est activé par défaut et que les invariants de non-purge (`published_at IS NULL`, `PENDING`, `PROCESSING`) sont testés
 
 ## Workflow follow-up
 

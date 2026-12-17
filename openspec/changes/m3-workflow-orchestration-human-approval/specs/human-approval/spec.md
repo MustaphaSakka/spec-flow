@@ -137,7 +137,7 @@ Un adaptateur d'intégration SHALL implémenter le port `ApprovalGateway` expos�
 - **THEN** les signatures et les comportements des commandes M2 existantes ne sont pas modifiés et l'adaptateur réside côté composition/infrastructure
 
 ### Requirement: Pont des décisions, expirations et révocations vers le SDD Engine
-Les événements `ApprovalGranted`, `ApprovalRejected`, `ApprovalExpired` et `ApprovalRevoked` ciblant `ARTIFACT` SHALL être consommés par un pont idempotent invoquant les commandes M2 (`ApplyApprovalDecision`, `RevokeApproval`, et l'extension additive `ExpireApprovalBinding` pour une expiration post-approbation), avec acteur `SYSTEM` et résolution de version via `GetArtifact`.
+Les événements `ApprovalGranted`, `ApprovalRejected`, `ApprovalExpired` et `ApprovalRevoked` ciblant `ARTIFACT` SHALL être consommés par un pont idempotent invoquant les commandes M2 (`ApplyApprovalDecision`, `RevokeApproval`, et l'extension additive acceptée `ExpireApprovalBinding` (ADR-0024) pour une expiration post-approbation), avec acteur `SYSTEM` et résolution de version via `GetArtifact`.
 
 #### Scenario: Décision transmise au SDD Engine
 - **WHEN** un événement `ApprovalGranted` pour un artefact est traité par le pont
@@ -153,7 +153,7 @@ Les événements `ApprovalGranted`, `ApprovalRejected`, `ApprovalExpired` et `Ap
 
 #### Scenario: Expiration après approbation
 - **WHEN** un événement `ApprovalExpired` concerne une approbation d'artefact déjà enregistrée
-- **THEN** le pont invoque l'extension additive `ExpireApprovalBinding` qui passe la liaison à `EXPIRED` et émet `ApprovalBindingInvalidated` avec le statut `EXPIRED`, jamais `REVOKED`
+- **THEN** le pont invoque l'extension additive acceptée `ExpireApprovalBinding` (ADR-0024) qui passe la liaison à `EXPIRED` et émet `ApprovalBindingInvalidated` avec le statut `EXPIRED`, jamais `REVOKED`
 
 #### Scenario: Expiration avant décision
 - **WHEN** un événement `ApprovalExpired` concerne une demande restée `PENDING` sans liaison M2

@@ -2,8 +2,8 @@
 
 ## ADDED Requirements
 
-### Requirement: Expiration explicite d'une liaison d'approbation (extension additive)
-Le moteur SDD SHALL exposer une commande additive `ExpireApprovalBinding`, réservée à un acteur `SYSTEM`, qui fait passer une liaison `VALID` à `EXPIRED` pour la version et le hash exacts et émet `ApprovalBindingInvalidated` avec le statut `EXPIRED`, sans modifier les commandes ou contrats existants.
+### Requirement: Expiration explicite d'une liaison d'approbation (exception additive autorisée)
+Le moteur SDD SHALL exposer une commande additive `ExpireApprovalBinding`, réservée à un acteur `SYSTEM`, qui fait passer une liaison `VALID` à `EXPIRED` pour la version et le hash exacts et émet `ApprovalBindingInvalidated` avec le statut `EXPIRED`, sans modifier les commandes, schémas ou payloads existants (exception additive autorisée par ADR-0024).
 
 #### Scenario: Expiration d'une approbation valide
 - **WHEN** le pont d'intégration invoque `ExpireApprovalBinding` pour une liaison `VALID` avec l'artefact, la version, le hash et la référence d'approbation exacts
@@ -20,6 +20,10 @@ Le moteur SDD SHALL exposer une commande additive `ExpireApprovalBinding`, rése
 #### Scenario: Acteur non autorisé
 - **WHEN** un agent ou un acteur non système tente d'invoquer `ExpireApprovalBinding`
 - **THEN** la commande est refusée et auditée
+
+#### Scenario: Distinction avec la révocation
+- **WHEN** une révocation est demandée sur une liaison `VALID` via la commande existante `RevokeApproval`
+- **THEN** la liaison passe à `REVOKED` et l'événement émet le statut `REVOKED`, distinct du statut `EXPIRED` produit par `ExpireApprovalBinding`
 
 #### Scenario: Commandes M2 existantes inchangées
 - **WHEN** l'extension additive est déployée

@@ -12,7 +12,7 @@ M3 pose les fondations de l'**orchestration déterministe** et de la **gestion d
 - Étendre le bounded context **`Workflow Orchestrator`** (`workflow`) : consommation idempotente de `WorkflowRequested.v1`, création de `WorkflowRun` et liaison au `SpecificationScope`, machine à états déterministe (17 états M0), étapes/attempts/leases, timeouts et blocages, concurrence par Issue (un seul workflow actif), relance explicite après échec/annulation/terminaison sous forme de nouveau cycle, événements outbox et audit.
 - Définir le bounded context **`Human Approval`** (`human_approval`) : demandes liées à une cible exacte (`ArtifactRef` ou gate de workflow), décisions `APPROVED`/`REJECTED`, expiration planifiée, révocation, authenticité/autorisation via ports d'identité et de politique, historique/audit, événements `ApprovalRequested`/`ApprovalGranted`/`ApprovalRejected`/`ApprovalExpired`/`ApprovalRevoked`.
 - Définir les contrats d'intégration M1↔M3, M2↔M3, Workflow↔Human Approval et le pont SDD↔Human Approval sans dépendance directe entre domaines : adaptation des deux outbox hétérogènes, résolution de corrélation des événements M2 avec cache local, consommation des décisions via les commandes de M2.
-- **Extension additive M2 soumise à validation (ADR-0024)** : commande `ExpireApprovalBinding` pour préserver la sémantique `EXPIRED` lors d'une expiration post-approbation (aucune modification des commandes, schémas ou payloads existants). Si refusée, appliquer le repli documenté (pas de faux `REVOKED`).
+- **Extension additive M2 acceptée (ADR-0024, exception autorisée à la non-modification fonctionnelle de M2)** : commande `ExpireApprovalBinding` pour préserver la sémantique `EXPIRED` lors d'une expiration post-approbation, avec distinction stricte `EXPIRED`/`REVOKED`, commandes/schémas/payloads existants inchangés et tests de non-régression définis.
 - Définir la persistance PostgreSQL (`eventing`, `workflow`, `human_approval`), l'observabilité (logs, traces OTel, métriques de lag/retry/DLQ, alertes) et les scénarios de panne/reprise.
 - Recommander un découpage de M3 en deux incréments livrables dans la même proposition : **M3.1 Event Delivery + Workflow Orchestrator**, puis **M3.2 Human Approval + intégration SDD/workflow**.
 
@@ -28,7 +28,7 @@ M3 pose les fondations de l'**orchestration déterministe** et de la **gestion d
 
 - `workflow-orchestration`: exigences détaillées d'orchestration M3 (intake `WorkflowRequested.v1`, unicité active par Issue, étapes/leases avec jeton de fencing, transitions déclenchées par événements SDD/approbation sans contrôle LLM, corrélation M2 mise en cache, relance, reprise, outbox, audit).
 - `human-approval`: exigences détaillées M3 (bounded context indépendant, cycle de vie des demandes, décisions, expiration/révocation, identité/autorisation par ports, politiques versionnées, historique/audit, événements et intégration SDD via port sans couplage).
-- `specification-management`: extension additive M3 `ExpireApprovalBinding` (prérequis M3.2 soumis à validation, ADR-0024) pour l'expiration explicite d'une liaison `VALID` en statut `EXPIRED` avec événement `ApprovalBindingInvalidated(status=EXPIRED)`.
+- `specification-management`: extension additive M3 `ExpireApprovalBinding` (ADR-0024 acceptée, exception autorisée ; prérequis explicite de M3.2) pour l'expiration explicite d'une liaison `VALID` en statut `EXPIRED` avec événement `ApprovalBindingInvalidated(status=EXPIRED)`.
 
 ## Impact
 
