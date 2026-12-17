@@ -15,8 +15,18 @@ Objectif : une plateforme robuste, industrialisable et extensible, fondée sur u
 - **M1 `github_integration`** : implémenté et testé.
 - **M2 `specification`** : implémenté et testé.
 - **M3.1 `event_delivery` + `workflow`** : implémenté et testé.
-- **M3.2 (`human_approval`, ponts SDD, `ExpireApprovalBinding`)** : non démarré.
-- **M4 et suivants** : non démarrés.
+- **M3.2 (`human_approval`, ponts SDD, `ExpireApprovalBinding`)** : non démarré ; aligné sur le sous-ensemble MVP-2.
+- **MVP — Pipeline agentique minimal** : **MVP-0 cadré** (documentation, ADR-0025, OpenSpec, en attente de revue) ; **MVP-1 à MVP-5 non démarrés**.
+
+## 1bis. Priorité MVP
+
+La priorité actuelle est le **pipeline agentique MVP minimaliste, fiable et séquentiel** : `GitHub Issue → PRD → Spécification → Architecture → Plan → Code → Tests → Review → Pull Request`, en réutilisant M1, M2 et M3.1.
+
+- **8 agents initiaux exacts** (définitions normatives : `docs/architecture/agents.md`) : Product, Specification, Architecture, Planning, Coding, Testing, Review, PR. Ne pas les fusionner ni en ajouter.
+- **Orchestrateur central déterministe** : `workflow` M3.1 reste seul propriétaire de l'état et des transitions ; exécution séquentielle d'un seul agent à la fois ; aucun parallélisme, aucune communication directe entre agents, aucun nouvel orchestrateur ni framework agentique.
+- **Portes humaines** : SPEC et PLAN obligatoires, PR activée par défaut et configurable, pas de porte après le PRD (validation M2 suffit) ; agents et `SYSTEM` ne décident jamais.
+- **Incréments** : MVP-0 cadrage → MVP-1 agents simulés déterministes → MVP-2 approbations humaines persistées → MVP-3 agents cognitifs LLM → MVP-4 Coding/Testing + workspace/sandbox → MVP-5 Review/PR. Ne jamais anticiper un incrément ni complexifier prématurément.
+- Références : `openspec/changes/mvp-agentic-pipeline/`, `docs/adr/0025-mvp-agentic-pipeline-deterministic-orchestration.md`, `docs/roadmap.md`.
 
 ## 2. Architecture et principes fondamentaux
 
@@ -51,7 +61,7 @@ Stack de référence (vérifier `pyproject.toml`, `uv.lock` et le code avant tou
 - Pytest, Testcontainers PostgreSQL (`postgres:16-alpine`), httpx.
 - Ruff, mypy strict, import-linter.
 - OpenTelemetry (`opentelemetry-api`) pour l'observabilité **technique** uniquement.
-- Langfuse est réservé à l'observabilité et à l'évaluation **IA** (jalons agents ultérieurs ; aucune dépendance Langfuse en M3.1). Ne jamais mélanger les spans techniques OTel et l'observabilité IA.
+- Langfuse est réservé à l'observabilité et à l'évaluation **IA** (optionnel derrière abstraction à partir de MVP-3 ; aucune dépendance Langfuse en M3.1/MVP-0). Ne jamais mélanger les spans techniques OTel et l'observabilité IA.
 
 Ne pas ajouter de dépendance sans justification. Toujours examiner les versions et dépendances existantes.
 
@@ -72,7 +82,8 @@ Bounded contexts et responsabilités :
 - `specification` (schéma `specification`) : moteur SDD, artefacts canoniques, validation déterministe, graphe de traçabilité, approbations liées au hash.
 - `event_delivery` (schéma `eventing`) : consommation fiable des outbox productrices ; ne possède pas les tables outbox des producteurs.
 - `workflow` (schéma `workflow`) : état et transitions des `WorkflowRun`, `WorkflowStep`, `StepAttempt`, commandes, outbox workflow.
-- `human_approval` (schéma `approval`) : à créer en M3.2 uniquement, avec décisions/politiques/identité par ports.
+- `human_approval` (schéma `approval`) : à créer en M3.2/MVP-2 uniquement, avec décisions/politiques/identité par ports.
+- `agent_execution`, `code_repository`, `quality_review` : prévus par les incréments MVP-1 à MVP-5 selon les specs existantes ; non créés à ce jour.
 - `shared` : uniquement des abstractions techniques transverses ; aucune logique métier.
 
 Interdits :
@@ -117,7 +128,7 @@ Après implémentation :
 - Documenter les écarts, limites et décisions.
 - Ne **jamais** archiver un changement OpenSpec sans demande explicite.
 
-Les ADR (`docs/adr/`) sont les décisions architecturales de référence (ADR-0001 à ADR-0024 à ce jour). Ne pas réinterpréter silencieusement une décision acceptée. Les documents d'architecture sont dans `docs/architecture/`.
+Les ADR (`docs/adr/`) sont les décisions architecturales de référence (ADR-0001 à ADR-0025 à ce jour). Ne pas réinterpréter silencieusement une décision acceptée. Les documents d'architecture sont dans `docs/architecture/`.
 
 ## 7. Qualité et tests
 

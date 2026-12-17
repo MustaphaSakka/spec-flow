@@ -1,0 +1,4 @@
+schema: spec-driven
+created: 2026-12-17
+goal: Formaliser le périmètre, les contrats, les validations humaines et les
+  incréments MVP-0 à MVP-5 sans implémenter de code
