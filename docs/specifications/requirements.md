@@ -73,6 +73,21 @@ Ce document recense les exigences fonctionnelles (FR) et non fonctionnelles (NFR
 | FR-33 | Le système SHALL persister atomiquement livraison, intake et événement `WorkflowRequested.v1` dans l'outbox PostgreSQL, sans créer de `WorkflowRun` en M1. | `github-integration` |
 | FR-34 | Le système SHALL journaliser les traitements et refus avec corrélation, sans secret ni contenu d'Issue, et retourner des codes HTTP explicites. | `github-integration` |
 
+### 1.8 Production SDD Engine (M2)
+
+| ID | Exigence | Capacité |
+|---|---|---|
+| FR-35 | Le moteur SHALL fournir un catalogue versionné de types d'artefacts et des profils déclarant types requis/optionnels sans imposer tous les types. | `specification-management` |
+| FR-36 | Le moteur SHALL versionner et hasher de façon canonique les artefacts (JSON canonique, SHA-256), avec versions immuables et cycle `DRAFT → VALIDATED → APPROVED → SUPERSEDED`. | `specification-management` |
+| FR-37 | Le moteur SHALL exécuter des validations structurelles, de dépendances/profil et métier déterministes et produire des rapports de validation immuables. | `specification-management` |
+| FR-38 | L'analyse sémantique LLM SHALL être strictement consultative et ne jamais décider seule de la conformité ; la revue humaine s'applique si la politique l'exige. | `specification-management` |
+| FR-39 | Le moteur SHALL maintenir un graphe de traçabilité typé (éléments internes + références externes) et calculer couverture, exigences non couvertes et tâches orphelines. | `specification-management` |
+| FR-40 | Le moteur SHALL propager l'obsolescence (`STALE`) aux dépendants lorsqu'une version amont est remplacée, sans réécrire l'historique. | `specification-management` |
+| FR-41 | Les approbations d'artefacts SHALL être liées au hash exact via Human Approval, avec expiration/révocation/réapprobation, distinctes des transitions de workflow. | `specification-management`, `human-approval` |
+| FR-42 | Les agents SHALL utiliser des contrats applicatifs explicites avec provenance, permissions par rôle, idempotence et concurrence optimiste ; toute approbation/validation par agent est interdite. | `specification-management` |
+| FR-43 | Le moteur SHALL persister transactionnellement dans PostgreSQL avec outbox, stocker les contenus via un port adressé par hash et journaliser les opérations sensibles en append-only. | `specification-management` |
+| FR-44 | Le moteur SHALL être indépendant d'OpenSpec et traiter tout contenu d'artefact comme une donnée non fiable (protection contre injections, HTML/script, bornes). | `specification-management`, `governance-security` |
+
 ## 2. Exigences non fonctionnelles
 
 ### 2.1 Sécurité

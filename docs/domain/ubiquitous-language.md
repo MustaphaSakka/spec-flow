@@ -52,8 +52,38 @@ Vocabulaire canonique partagé par le produit, la documentation, le code et les 
 | Rapport de revue | `ReviewReport` | Constats structurés et conclusion de la revue d'un diff. |
 | Lignée | `Lineage` | Ensemble des liens orientés entre versions d'artefacts (`derives_from`, `supersedes`, `implements`, `verifies`). |
 | Provenance | `Provenance` | Métadonnées d'origine d'un artefact : agent ou humain, versions, modèle, exécution, date. |
-| Statut d'artefact | `ArtifactStatus` | `DRAFT`, `VALIDATED`, `PENDING_APPROVAL`, `APPROVED`, `REJECTED`, `SUPERSEDED`. |
+| Statut de version | `ArtifactStatus` | `DRAFT`, `VALIDATED`, `APPROVED`, `SUPERSEDED` (les états `PENDING_APPROVAL`/`REJECTED` relèvent de la demande d'approbation dans Human Approval, pas du cycle de vie de l'artefact). |
 | Traçabilité | `Traceability` | Capacité à relier exigence → tâche → code → test → preuve → PR dans les deux sens. |
+
+## Production SDD Engine (M2)
+
+| Terme | Identifiant | Définition |
+|---|---|---|
+| Scope de spécification | `SpecificationScope` | Frontière logique d'un projet/changement regroupant les artefacts, le profil et le graphe de traçabilité. |
+| Type d'artefact | `ArtifactType` | Type canonique du moteur : `PRD`, `FUNCTIONAL_SPECIFICATION`, `TECHNICAL_SPECIFICATION`, `ARCHITECTURE_DOCUMENT`, `IMPLEMENTATION_PLAN`, `TASK`, `VALIDATION_REPORT`. |
+| Définition de type | `ArtifactTypeDefinition` | Version immuable décrivant schéma, producteurs autorisés, dépendances, approbation et règles d'extraction d'un type. |
+| Profil d'artefacts | `ArtifactProfile` | Version immuable déclarant types requis/optionnels, liens requis, couverture et surcharges d'approbation d'un scope. |
+| Contenu canonique | `CanonicalContent` | Document JSON sérialisé selon `SPEC-CANON-JSON v1`, base du hash et de la validation. |
+| Hash de contenu | `ContentHash` | Empreinte `sha256:<hex>` du contenu canonique ; toute altération est détectée. |
+| Référence d'artefact (M2) | `ArtifactRef` | `{artifactId, version, contentHash, schemaVersion}` identifiant exactement une version. |
+| Version de schéma | `SchemaVersion` | Version immuable du JSON Schema d'un type ; portée par chaque version d'artefact. |
+| Statut de version | `ArtifactStatus` | Cycle de vie canonique `DRAFT`, `VALIDATED`, `APPROVED`, `SUPERSEDED`. |
+| Fraîcheur | `Freshness` | État dérivé `FRESH`/`STALE` indiquant qu'une dépendance directe a été remplacée. |
+| Liaison d'approbation | `ApprovalBinding` | Référence immuable attachant une décision (humaine ou politique) au hash exact d'une version. |
+| Rapport de validation | `ValidationReport` | Preuve immuable d'une validation : cible, versions schéma/règles/profil, constats, résultat `PASSED`/`FAILED`/`NEEDS_REVIEW`. |
+| Jeu de règles | `ValidationRuleSet` | Ensemble versionné et immuable de règles métier déterministes. |
+| Constat | `ValidationFinding` | Écart localisé produit par une validation, avec code, sévérité et caractère bloquant. |
+| Analyse sémantique | `SemanticAnalysis` | Analyse consultative (éventuellement LLM) d'ambiguïtés/contradictions, jamais décisionnaire seule. |
+| Élément traçable | `TraceElement` | Élément interne identifiable et stable : `Requirement` (`REQ-*`), `AcceptanceCriterion` (`AC-*`), `ArchitectureDecision` (`DECISION-*`). |
+| Clé d'élément | `ElementKey` | Identifiant stable et unique d'un élément traçable dans son artefact. |
+| Nœud de trace | `TraceNodeRef` | Référence d'un nœud du graphe : version d'artefact, élément ou référence externe. |
+| Lien de trace | `TraceLink` | Arête typée et append-only entre deux nœuds (`SPECIFIES`, `IMPLEMENTS`, `ADDRESSES`, `DECOMPOSED_INTO`, `IMPLEMENTED_BY`, `VERIFIED_BY`, `EVIDENCED_BY`, `DERIVES_FROM`, `SUPERSEDES`). |
+| Référence externe | `ExternalReference` | Référence à un `CodeChange`, `Test` ou `Evidence` détenu par un autre contexte, sans copie de contenu. |
+| Matrice de couverture | `TraceabilityMatrix` | Rapport déterministe des exigences couvertes/non couvertes et des tâches orphelines. |
+| Tâche d'infrastructure | `ChoreTask` | Tâche sans exigence liée, autorisée si `kind=chore` avec justification acceptée. |
+| Acteur | `Actor` | Identité d'un appelant : `AgentActor` (rôle, version, invocation, prompt, modèle), `HumanActor` ou `SystemActor`. |
+| Clé d'idempotence (M2) | `IdempotencyKey` | Clé unique d'une commande du moteur, garantissant un seul effet et le rejeu du résultat. |
+| Version attendue | `ExpectedVersion` | Version de l'artefact sur laquelle une commande s'appuie, pour la concurrence optimiste. |
 
 ## Approbation humaine
 

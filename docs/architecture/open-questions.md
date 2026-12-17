@@ -43,7 +43,18 @@ Ce document distingue les **hypothèses prises en M0** (raisonnables, révisable
 | **OQ-15** | Comment ré-exécuter un workflow pour une Issue déjà traitée (après terminaison) ? | Nouveau label/relance explicite, réouverture, ou commande opérateur ; nécessite une notion de cycle dans l'idempotence (`github:issue:{repo}:{issue_number}:{cycle}`) et une contrainte partielle « workflow actif » côté `workflow`. | M2/M3 | Idempotence, schéma `issue_intakes`, UX |
 | **OQ-16** | Mode de configuration du registre des dépôts autorisés (`registered_repositories`) | Seed par migration/fichier YAML de configuration en M1 ; API d'administration ultérieure. | M1/M2 | Exploitation, sécurité |
 
-## 4. Décisions explicitement tranchées en M0 (rappel)
+## 4. Questions ouvertes issues de M2
+
+| ID | Question | Options / recommandation | À trancher avant | Impact |
+|---|---|---|---|---|
+| **OQ-17** | Politique de compatibilité et d'évolution des schémas d'artefacts et périmètre exact du Markdown restreint | Fenêtre N/N-1, schémas archivés immuables, dépréciation explicite, migration outillée produisant une nouvelle version ; définir une liste blanche Markdown précise. | Implémentation M2 (schémas) | Compatibilité, validation, effort de migration |
+| **OQ-18** | Contrat détaillé de l'analyse sémantique (fournisseur, prompts, seuils, traitement des constats non résolus) | Rester sur un port consultatif ; prompts versionnés ; constats non bloquants seuls ; revue humaine obligatoire si la politique l'exige. À aligner avec OQ-02/OQ-07. | Avant agents/LLM (M4) | Qualité, coût, sécurité |
+| **OQ-19** | Profondeur exacte des règles de couverture par profil/type de changement et sémantique de rétractation/correction des liens | Profils versionnés définissant les chemins de couverture requis ; rétractation motivée + nouveau lien ; pas de suppression. | Implémentation M2 (traçabilité) | Traçabilité, friction |
+| **OQ-20** | Mode d'administration des schémas, profils et jeux de règles (CLI, API, fichiers versionnés) et rôles autorisés | Publication par mainteneur/opérateur via commande dédiée/outillage contrôlé ; jamais par un agent ; auditée. | Implémentation M2 | Gouvernance, exploitation |
+
+Prérequis ouverts pour l'implémentation M2 : **OQ-03** (stockage objet derrière `ContentStorePort`), **OQ-04** (authentification des approbateurs), **OQ-05** (seuils/approbations par défaut), **OQ-06** (rétention des artefacts/contenus/audits).
+
+## 5. Décisions explicitement tranchées en M0 (rappel)
 
 - Monolithe modulaire hexagonal ; pas de microservices (ADR-0001).
 - Orchestrateur déterministe, agents non autonomes (ADR-0002).
@@ -57,7 +68,7 @@ Ce document distingue les **hypothèses prises en M0** (raisonnables, révisable
 - État courant + log d'événements, pas d'event sourcing complet (ADR-0010).
 - Prompts versionnés immuables et sorties structurées (ADR-0011).
 
-## 5. Conditions de sortie de M0
+## 6. Conditions de sortie de M0
 
 M0 est considéré validé lorsque :
 1. La proposition OpenSpec `m0-architecture-cadrage` est revue et validée (`openspec validate --strict` OK).

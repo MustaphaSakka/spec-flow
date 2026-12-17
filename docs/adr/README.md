@@ -20,6 +20,11 @@ Chaque décision structurante est consignée dans un ADR : **contexte**, **déci
 | [ADR-0012](0012-ingestion-github-webhooks-outbox.md) | Ingestion GitHub : module dédié, signature HMAC et outbox `WorkflowRequested` | Accepté | M1, intégration |
 | [ADR-0013](0013-activation-label-unicite-issue.md) | Activation opt-in par label et unicité par Issue (OQ-08, OQ-09) | Accepté | M1, produit |
 | [ADR-0014](0014-persistance-outillage-m1.md) | Persistance et outillage M1 : SQLAlchemy Core, psycopg 3, Alembic, Pytest (OQ-13) | Accepté | M1, technique |
+| [ADR-0015](0015-format-canonique-json-content-addressable.md) | Format canonique JSON et stockage de contenus adressé par hash | Accepté | M2, SDD, données |
+| [ADR-0016](0016-cycle-vie-supersession-obsolescence.md) | Cycle de vie des artefacts, supersession et propagation d'obsolescence | Accepté | M2, SDD |
+| [ADR-0017](0017-validation-deterministe-analyse-llm-consultative.md) | Validation déterministe première, analyse sémantique LLM consultative | Accepté | M2, validation |
+| [ADR-0018](0018-tracabilite-graphe-type-references-externes.md) | Graphe de traçabilité typé et références externes | Accepté | M2, traçabilité |
+| [ADR-0019](0019-contrats-agents-frontieres-sdd.md) | Contrats applicatifs des agents et frontières SDD / Human Approval / Workflow | Accepté | M2, agents, gouvernance |
 
 ## Conventions
 

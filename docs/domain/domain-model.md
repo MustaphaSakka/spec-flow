@@ -71,31 +71,60 @@ Modèle tactique par bounded context : agrégats (racines), entités internes, v
 - **INV-AE-4** : `usage` est renseigné pour toute invocation ayant atteint le fournisseur.
 - **INV-AE-5** : une invocation est liée à exactement une étape et une tentative.
 
-## 3. Specification
+## 3. Specification — Production SDD Engine (M2)
+
+Conception détaillée : [`sdd-engine.md`](../architecture/sdd-engine.md) et [`sdd-artifacts.md`](../specifications/sdd-artifacts.md) (ADR-0015 à ADR-0019).
+
+### Agrégat racine : `SpecificationScope`
+
+`scopeId`, `projectKey`, `changeKey`, `profileVersionRef`, `status` (`ACTIVE`/`CLOSED`), `traceRevision`. Invariants : `(projectKey, changeKey)` unique ; profil publié référencé ; `traceRevision` strictement croissante.
 
 ### Agrégat racine : `Artifact`
 
 | Élément | Type | Description |
 |---|---|---|
-| `id` | `ArtifactId` | Identité stable de l'artefact à travers ses versions. |
-| `type` | `ArtifactType` | `ISSUE`, `PRD`, `SPECIFICATION`, `IMPLEMENTATION_PLAN`, `CODE_CHANGE`, `TEST_EVIDENCE`, `REVIEW_REPORT`, `PULL_REQUEST`. |
-| `currentVersion` | `ArtifactVersion` | Dernière version publiée. |
-| `status` | `ArtifactStatus` | `DRAFT`, `VALIDATED`, `PENDING_APPROVAL`, `APPROVED`, `REJECTED`, `SUPERSEDED`. |
-| `lineage` | `List<ArtifactLink>` | Liens sortants vers d'autres références d'artefacts. |
+| `id` | `ArtifactId` | Identité stable à travers les versions. |
+| `scopeId` | `ScopeId` | Scope de spécification propriétaire. |
+| `type` | `ArtifactType` | `PRD`, `FUNCTIONAL_SPECIFICATION`, `TECHNICAL_SPECIFICATION`, `ARCHITECTURE_DOCUMENT`, `IMPLEMENTATION_PLAN`, `TASK`, `VALIDATION_REPORT`. |
+| `versions` | `List<ArtifactVersion>` | Versions immuables numérotées. |
+| `currentApprovedVersionId?` | `ArtifactVersionId?` | Dernière version approuvée (courante). |
+| `revision` | `int` | Version de concurrence optimiste de l'agrégat. |
 
-**Entité interne** : `ArtifactVersion` (`versionNumber`, `contentHash`, `contentRef`, `schemaVersion`, `provenance`, `createdAt`, `supersedes?`, `validation?`). Une version publiée est **immuable**.
+**Entité interne** : `ArtifactVersion` (`ArtifactVersionId`, `versionNumber`, `schemaVersion`, `contentHash`, `contentRef`, `provenance`, `status`, `freshness`, `supersedesVersionId?`, `approvalBinding?`, `latestValidationReportId?`, `createdAt`, `validatedAt?`, `approvedAt?`, `supersededAt?`, `staleSince?`, `staleReason?`). Une version publiée est **immuable**.
 
-**Value objects** : `ArtifactRef {artifactId, version, contentHash}`, `ArtifactType`, `ContentHash`, `Provenance` (`origin`: agent ou humain, `agentVersion?`, `promptVersion?`, `modelRef?`, `invocationId?`, `actorId?`, `createdAt`), `ArtifactLink` (`relation`: `DERIVES_FROM`, `SUPERSEDES`, `IMPLEMENTS`, `VERIFIES`, `REFERENCES`, `target: ArtifactRef`), `ValidationResult`.
+**Entité interne** : `ApprovalBinding` (`approvalRef`, `mode` `HUMAN`/`POLICY_AUTO`, `approverId?`, `decision`, `contentHash`, `schemaVersion`, `decidedAt`, `expiresAt?`, `status` `VALID`/`EXPIRED`/`REVOKED`/`INVALIDATED`, `reason?`).
 
-**Événements métier** : `ArtifactVersionPublished`, `ArtifactValidated`, `ArtifactLinked`, `ArtifactStatusChanged`, `ArtifactSuperseded`.
+**Value objects** : `ScopeId`, `ArtifactId`, `ArtifactVersionId`, `ArtifactRef` (`artifactId`, `version`, `contentHash`, `schemaVersion`), `ArtifactType`, `SchemaVersion`, `ContentHash`, `CanonicalContent`, `Provenance`, `ElementKey`, `TraceNodeRef`, `ExternalRef`, `Actor`, `Freshness`.
+
+**Événements métier** : `ArtifactVersionCreated`, `ValidationCompleted`, `ArtifactValidated`, `ArtifactApproved`, `ArtifactSuperseded`, `ArtifactBecameStale`, `ApprovalBindingInvalidated`, `ExternalReferenceLinked`.
 
 **Invariants** :
-- **INV-SP-1** : une version publiée n'est jamais modifiée ; toute révision crée une nouvelle version avec un hash distinct.
+- **INV-SP-1** : une version publiée n'est jamais modifiée ; toute révision crée une nouvelle version avec un `contentHash` distinct et un lien `supersedes` acyclique.
 - **INV-SP-2** : un même contenu canonique pour un même artefact ne crée pas de nouvelle version (réutilisation).
-- **INV-SP-3** : la chaîne `supersedes` est acyclique et ordonnée.
-- **INV-SP-4** : un artefact ne peut être `VALIDATED` sans résultat de validation conforme à son schéma.
-- **INV-SP-5** : toute version (hors `ISSUE`) référence au moins une version amont dans sa lignée.
-- **INV-SP-6** : une version `APPROVED` ne peut plus être `SUPERSEDED` sans émettre d'événement d'invalidation aval.
+- **INV-SP-3** : seules les transitions `DRAFT→VALIDATED→APPROVED→SUPERSEDED` (selon le mode d'approbation) sont autorisées ; `SUPERSEDED` est terminal ; une version `APPROVED` ne redevient jamais `DRAFT`.
+- **INV-SP-4** : une version ne passe à `VALIDATED` que si les validations déterministes requises (structure, dépendances/profil, métier) réussissent et que la revue exigée est complétée ; le `ValidationReport` référence l'`ArtifactRef` exact.
+- **INV-SP-5** : une approbation n'est valide que pour le `contentHash` et le `schemaVersion` qu'elle référence ; un agent ne peut jamais créer de liaison d'approbation.
+- **INV-SP-6** : une nouvelle version `APPROVED` fait passer l'ancienne version `APPROVED` à `SUPERSEDED` et marque `STALE` les dépendants directs, atomiquement, sans réécrire leur contenu ; la chaîne `supersedes` est acyclique.
+- **INV-SP-7** : une liaison d'approbation expirée/révoquée invalide l'utilisabilité de la version (`approval_valid=false`) sans modifier son statut historique.
+- **INV-SP-8** : toute version hors `PRD` référence au moins un amont conforme au profil (ou est explicitement autorisée par le profil) ; aucun lien inter-scope n'est accepté.
+- **INV-SP-9** : les contenus sont des données non fiables ; aucun contenu ne peut modifier règles, schémas, politiques ou permissions.
+
+### Agrégat racine : `ValidationReport` (immuable)
+
+`id`, `targetRef` (`ArtifactRef`), `schemaVersion`, `ruleSetVersion`, `profileVersion`, `outcome` (`PASSED`/`FAILED`/`NEEDS_REVIEW`), `deterministicFindings`, `semanticAdvisory?` (provenance modèle/prompt/hash), `engineVersion`, `inputHashes`, `createdAt`. Invariants : immuable ; produit uniquement par le moteur ; un constat sémantique consultatif ne peut jamais produire seul `PASSED`.
+
+### Agrégats racines : `ExternalReference` et `TraceLink`
+
+- `ExternalReference` : `id`, `scopeId`, `kind` (`CODE_CHANGE`/`TEST`/`EVIDENCE`), `externalId`, `externalVersion`, `contentHash`, `sourceContext`, `createdAt`. Unique par `(scopeId, kind, externalId, externalVersion)` ; aucune copie de contenu métier.
+- `TraceLink` : `id`, `scopeId`, `from`, `to`, `relation` (`SPECIFIES`, `IMPLEMENTS`, `ADDRESSES`, `DECOMPOSED_INTO`, `IMPLEMENTED_BY`, `VERIFIED_BY`, `EVIDENCED_BY`, `DERIVES_FROM`, `SUPERSEDES`), `status` (`ACTIVE`/`RETRACTED`), `createdBy`, `idempotencyKey`, `retractedAt?`, `retractionReason?`. Append-only, pas de suppression physique, même scope, pas de cycle, rétractation motivée auditée.
+
+### Configurations versionnées
+
+`ArtifactTypeDefinition`, `ArtifactProfile`, `ValidationRuleSet` : immuables après publication ; publication réservée aux mainteneurs/opérateurs ; jamais modifiables par un agent ou un contenu.
+
+### Services domaine
+
+`Canonicalizer` (`SPEC-CANON-JSON v1`), `ContentHashCalculator`, `LifecyclePolicy`, `ValidationEngine` (structure, dépendances, métier), `SemanticAnalysisPort` (consultatif), `TraceabilityService` (extraction, couverture, cycles), `ObsolescencePolicy`, `ProducerAuthorizationPolicy`.
 
 ## 4. Human Approval
 

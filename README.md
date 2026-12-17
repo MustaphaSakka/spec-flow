@@ -2,7 +2,7 @@
 
 **Plateforme multi-agent de développement logiciel pilotée par les spécifications (Spec-Driven Development), de la GitHub Issue à la Pull Request.**
 
-> Statut : **M0 — Cadrage architectural validé ; M1 — Intégration GitHub implémentée** (en attente de revue et d'archivage OpenSpec). Les agents, l'orchestrateur et les fonctionnalités M2+ ne sont pas implémentés.
+> Statut : **M0 — validé et archivé ; M1 — implémenté** (archivage OpenSpec en attente de revue) ; **M2 — Production SDD Engine : cadrage en revue** (aucun code). Aucun orchestrateur, agent ni appel LLM n'est implémenté.
 
 ## Vision
 
@@ -84,6 +84,9 @@ GitHub Issue ──▶ [ Ingestion ] ──▶ Orchestrateur (machine à états 
 | [`docs/domain/`](docs/domain/bounded-contexts.md) | Bounded contexts, langage ubiquitaire, modèle de domaine |
 | [`docs/architecture/`](docs/architecture/overview.md) | Architecture cible, C4 (contexte, conteneurs, composants), agents, observabilité, questions ouvertes |
 | [`docs/architecture/github-integration.md`](docs/architecture/github-integration.md) | Module M1 d'ingestion GitHub : domaine, ports, contrats, diagrammes de séquence, tests |
+| [`docs/architecture/sdd-engine.md`](docs/architecture/sdd-engine.md) | M2 — Production SDD Engine : architecture, agrégats, validation, traçabilité, approbations, contrats agents |
+| [`docs/specifications/sdd-artifacts.md`](docs/specifications/sdd-artifacts.md) | M2 — Catalogue canonique des artefacts SDD, schémas, profils et modes d'approbation |
+| [`docs/roadmap.md`](docs/roadmap.md) | Roadmap des milestones et dépendances |
 | [`docs/integrations/github-app.md`](docs/integrations/github-app.md) | Configuration GitHub App, permissions, webhooks, signature et rotation des secrets |
 | [`docs/workflows/`](docs/workflows/state-machine.md) | Machine à états, transitions, persistance, reprise, idempotence |
 | [`docs/security/`](docs/security/threat-model.md) | Modèle de menace, gouvernance, politiques d'approbation |
@@ -105,7 +108,7 @@ Workflow : toute évolution ultérieure passe par une proposition OpenSpec (`pro
 
 ## Points restant à arbitrer
 
-Les hypothèses et décisions ouvertes sont listées dans [`docs/architecture/open-questions.md`](docs/architecture/open-questions.md) (runtime de sandbox, fournisseurs LLM et résidence des données, authentification des approbateurs, stockage objet, seuils de risque par défaut, plateforme d'évaluation). OQ-08, OQ-09 et OQ-13 sont tranchées en M1 (ADR-0013, ADR-0014) ; OQ-15 (ré-exécution après workflow terminé) et OQ-16 (configuration du registre des dépôts) restent ouvertes. Aucune ne bloque la validation de M0 ; elles devront être tranchées avant les phases concernées.
+Les hypothèses et décisions ouvertes sont listées dans [`docs/architecture/open-questions.md`](docs/architecture/open-questions.md) (runtime de sandbox, fournisseurs LLM et résidence des données, authentification des approbateurs, stockage objet, seuils de risque par défaut, plateforme d'évaluation). OQ-08, OQ-09 et OQ-13 sont tranchées en M1 (ADR-0013, ADR-0014) ; OQ-15 (ré-exécution après workflow terminé) et OQ-16 (configuration du registre des dépôts) restent ouvertes ; M2 ajoute OQ-17 à OQ-20. Aucune ne bloque la validation de M0 ; elles devront être tranchées avant les phases concernées.
 
 ## M1 — Intégration GitHub
 
@@ -117,3 +120,9 @@ Implémenté conformément à `openspec/changes/m1-github-integration/` :
 - Migrations Alembic (`github_integration`), tests unitaires, HTTP, architecture et intégration PostgreSQL (Testcontainers). Aucun orchestrateur, agent, LLM, dispatcheur d'outbox ni Pull Request.
 
 Commandes de contrôle : `uv run pytest`, `uv run ruff check src tests migrations`, `uv run mypy src`, `uv run lint-imports`, `openspec validate m1-github-integration --strict`.
+
+## M2 — Production SDD Engine (cadrage)
+
+La proposition `openspec/changes/m2-production-sdd-engine/` définit le moteur SDD indépendant d'OpenSpec : catalogue canonique d'artefacts (PRD, Functional/Technical Specification, Architecture Document, Implementation Plan, Task, Validation Report), format JSON canonique et stockage adressé par hash, cycle `DRAFT → VALIDATED → APPROVED → SUPERSEDED`, validation structurelle/dépendances/métier déterministe + analyse sémantique LLM consultative, graphe de traçabilité exigence → preuve, approbations liées au hash via Human Approval, contrats agents avec idempotence/provenance et propagation d'obsolescence.
+
+Documents : [`docs/architecture/sdd-engine.md`](docs/architecture/sdd-engine.md), [`docs/specifications/sdd-artifacts.md`](docs/specifications/sdd-artifacts.md), ADR-0015 à ADR-0019, [`docs/roadmap.md`](docs/roadmap.md). **Aucun code applicatif, migration, endpoint, agent ou orchestrateur n'est inclus dans M2 ; validation M2 requise avant implémentation.**

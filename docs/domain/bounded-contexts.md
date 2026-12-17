@@ -7,7 +7,7 @@ SpecFlow est modélisé en **Domain-Driven Design**. Le domaine est découpé en
 | Bounded context | Classification | Capacité OpenSpec | Responsabilité principale |
 |---|---|---|---|
 | **Workflow** | Core domain | `workflow-orchestration` | Cycle de vie déterministe d'un workflow Issue → PR, machine à états, reprise |
-| **Specification** | Core domain | `specification-management` | Artefacts SDD versionnés, lignée, validation, traçabilité |
+| **Specification** | Core domain | `specification-management` | Production SDD Engine : catalogue et artefacts canoniques, cycle de vie, validation multi-niveaux, traçabilité, liaisons d'approbation |
 | **Agent Execution** | Supporting | `agent-execution` | Invocation contrôlée des agents, outils, sorties structurées, traçabilité |
 | **Human Approval** | Supporting | `human-approval` | Demandes d'approbation, décisions humaines, expiration, révocation |
 | **Code Repository** | Supporting | `code-repository` | Intégration GitHub, espaces de travail isolés, branches, PR |
@@ -24,7 +24,7 @@ SpecFlow est modélisé en **Domain-Driven Design**. Le domaine est découpé en
 flowchart LR
     subgraph Core["Core Domain"]
         WF["Workflow"]
-        SPEC["Specification"]
+        SPEC["Specification\n(Production SDD Engine)"]
     end
     subgraph Supporting["Supporting"]
         AE["Agent Execution"]
@@ -40,6 +40,7 @@ flowchart LR
 
     WF -->|"ports (customer-supplier)<br/>Core → Supporting"| AE
     WF -->|"ports (customer-supplier)"| SPEC
+    SPEC -.->|"événements Artifact* (outbox, M3+)"| WF
     WF -->|"ports (customer-supplier)"| HA
     WF -->|"ports (customer-supplier)"| CR
     WF -->|"ports (customer-supplier)"| QR
@@ -73,12 +74,14 @@ flowchart LR
 - **Frontières** : c'est le seul composant qui décide « quoi et quand » ; il délègue « comment » aux autres contextes via des ports.
 - **Événements clés** : `WorkflowStarted`, `StepEntered`, `AgentResultAccepted`, `WorkflowSuspended`, `WorkflowResumed`, `WorkflowCompleted`, `WorkflowFailed`, `WorkflowCancelled`.
 
-### 2. Specification (Core)
+### 2. Specification (Core — Production SDD Engine)
 
-- **Problème** : conserver une source de vérité documentaire versionnée et traçable, de l'Issue à la PR.
-- **Possède** : `Artifact` (PRD, Specification, ImplementationPlan, CodeChange, TestEvidence, ReviewReport, PullRequestRecord), ses versions immuables, ses hashes, sa provenance et sa lignée.
-- **Ne possède pas** : l'approbation (qui est une décision humaine), l'exécution des tests, la création de PR.
-- **Événements clés** : `ArtifactVersionPublished`, `ArtifactValidated`, `ArtifactLinked`, `ArtifactSuperseded`.
+- **Problème** : porter la source de vérité documentaire du SDD (indépendante d'OpenSpec) avec un modèle canonique, un cycle de vie déterministe, une validation multi-niveaux et une traçabilité vérifiable exigence → preuve.
+- **Possède** : le catalogue versionné d'artefacts et profils (`PRD`, `FUNCTIONAL_SPECIFICATION`, `TECHNICAL_SPECIFICATION`, `ARCHITECTURE_DOCUMENT`, `IMPLEMENTATION_PLAN`, `TASK`, `VALIDATION_REPORT`), les `Artifact`/`ArtifactVersion` immuables et leur cycle `DRAFT → VALIDATED → APPROVED → SUPERSEDED`, le format canonique et les hashes, les `ValidationReport`, les `ApprovalBinding` (référence aux décisions humaines/politiques), le graphe `TraceLink`/`ExternalReference`, la fraîcheur/obsolescence (`STALE`).
+- **Ne possède pas** : l'authentification et les décisions humaines (`Human Approval`), l'état et les transitions de workflow (`Workflow`), les politiques globales/audit chaîné (`Governance`), le code/branches/PR (`Code Repository`), les tests/preuves (`Quality & Review`), l'analyse sémantique LLM (adaptateur via port, consultatif uniquement).
+- **Frontières** : les agents utilisent des services applicatifs explicites avec acteur/provenance/idempotence et ne modifient jamais directement la persistance ; l'approbation d'un artefact est distincte de la validation d'une transition de workflow ; le moteur émet des événements versionnés (outbox) sans toucher `WorkflowRun`.
+- **Événements clés** : `ArtifactVersionCreated`, `ValidationCompleted`, `ArtifactValidated`, `ArtifactApproved`, `ArtifactSuperseded`, `ArtifactBecameStale`, `ApprovalBindingInvalidated`, `ExternalReferenceLinked`.
+- **Détails** : [`sdd-engine.md`](../architecture/sdd-engine.md), [`sdd-artifacts.md`](../specifications/sdd-artifacts.md), ADR-0015 à ADR-0019.
 
 ### 3. Agent Execution (Supporting)
 
@@ -91,7 +94,7 @@ flowchart LR
 
 - **Problème** : recueillir des décisions humaines contestables et vérifiables, liées à une version exacte d'artefact.
 - **Possède** : `ApprovalRequest`, décisions (`ApprovalDecision`), échéances, révocations, règles d'autorisation des approbateurs.
-- **Ne possède pas** : la définition des règles de risque (Governance), l'état du workflow (Workflow).
+- **Ne possède pas** : la définition des règles de risque (Governance), l'état du workflow (Workflow), la décision de conformité d'un artefact (Specification Management).
 - **Événements clés** : `ApprovalRequested`, `ApprovalGranted`, `ApprovalRejected`, `ApprovalExpired`, `ApprovalRevoked`.
 
 ### 5. Code Repository (Supporting)

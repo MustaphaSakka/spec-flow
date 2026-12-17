@@ -41,32 +41,37 @@ Les portes sont **conditionnelles** : la politique de risque décide si elles s'
 | `REVIEW_REPORT` | Review Agent | Commit revu, constats (`file`, `line`, `severity`, `category`, `message`, `blocking`), conclusion `PASS`/`CHANGES_REQUESTED` | Invocation distincte du Coding Agent, constats localisés, conclusion cohérente avec les blocages | Porte `PR` si politique |
 | `PULL_REQUEST` | PR Agent | Titre, description SDD (résumé, exigences, tests, risques, approbations, liens), branche source/cible, URL/n° PR | Portes requises satisfaites, approbations valides, PR GitHub existante ou créée | Fusion humaine obligatoire (hors SpecFlow) |
 
-> Les schémas détaillés (JSON Schema / Pydantic) seront définis en M1 à partir de ces contenus minimaux, dans le respect du versionnement (`schemaVersion`).
+> Les schémas détaillés (JSON Schema / Pydantic) seront définis en M1 à partir de ces contenus minimaux, dans le respect du versionnement (`schemaVersion`). **M2** précise le catalogue canonique complet (7 types) et les schémas dans [`sdd-artifacts.md`](sdd-artifacts.md).
 
 ## 3. Statuts et cycle de vie d'un artefact
 
+> **Raffinement M2 (Production SDD Engine)** : le cycle de vie canonique devient `DRAFT → VALIDATED → APPROVED → SUPERSEDED`. `PENDING_APPROVAL` et `REJECTED` décrivent l'état d'une demande/décision dans `Human Approval`, pas le statut de l'artefact. Voir [`sdd-artifacts.md`](sdd-artifacts.md) et [`sdd-engine.md`](../architecture/sdd-engine.md).
+
 ```mermaid
 stateDiagram-v2
-    [*] --> DRAFT: création
-    DRAFT --> VALIDATED: validation schéma + règles OK
-    DRAFT --> REJECTED: validation échouée / rejet
-    VALIDATED --> PENDING_APPROVAL: politique exige une approbation
-    VALIDATED --> APPROVED: aucune approbation requise
-    PENDING_APPROVAL --> APPROVED: décision humaine positive (hash exact)
-    PENDING_APPROVAL --> REJECTED: décision humaine négative
-    APPROVED --> SUPERSEDED: nouvelle version publiée
-    REJECTED --> [*]
-    SUPERSEDED --> [*]
+    [*] --> DRAFT: création / nouvelle version
+    DRAFT --> DRAFT: validation FAILED / NEEDS_REVIEW
+(rapport immuable, statut inchangé)
+    DRAFT --> VALIDATED: validations déterministes PASSED
+(et revue requise complétée)
+    VALIDATED --> APPROVED: mode HUMAN (décision valide liée au hash)
+ou POLICY_AUTO (décision de politique tracée)
+    VALIDATED --> VALIDATED: décision humaine rejetée
+(ou demande expirée/révoquée)
+    APPROVED --> SUPERSEDED: nouvelle version approuvée
+    note right of APPROVED
+        freshness = FRESH | STALE (dérivé)
+        Une approbation expirée ou révoquée rend la version
+        non utilisable (approval_valid=false) sans réécrire l'historique.
+    end note
 ```
 
-- **Brouillon (DRAFT)** : proposé par un agent, non consommable en aval.
-- **Validé (VALIDATED)** : conforme au schéma et aux règles de complétude ; prêt pour approbation ou consommation si la politique n'exige pas de porte.
-- **En attente (PENDING_APPROVAL)** : demande liée au hash de cette version.
-- **Approuvé (APPROVED)** : validé et, si requis, approuvé par un humain pour ce hash exact.
-- **Rejeté (REJECTED)** : validation ou approbation refusée ; le motif alimente la révision.
-- **Remplacé (SUPERSEDED)** : une version plus récente existe ; l'ancienne reste lisible et auditable.
+- **Brouillon (DRAFT)** : proposé par un agent/humain autorisé, non consommable ; validations échouées ou en attente de revue laissent dans cet état.
+- **Validé (VALIDATED)** : conforme aux validations structurelle, dépendances/profil et métier (plus revue exigée) ; prêt pour l'approbation ou l'usage si le type est `NOT_APPLICABLE` (`ValidationReport`).
+- **Approuvé (APPROVED)** : validé et, selon le mode, approuvé par un humain via `ApprovalBinding` liée au hash exact, ou par décision de politique tracée.
+- **Remplacé (SUPERSEDED)** : une version plus récente est approuvée ; l'ancienne reste lisible, immutable et auditable. Les dépendants deviennent `STALE` (voir `sdd-engine.md`).
 
-Un artefact de type `ISSUE` est un snapshot immuable de la source externe. Les artefacts `CODE_CHANGE`, `TEST_EVIDENCE`, `REVIEW_REPORT` suivent le même cycle (validation + éventuelle porte globale `PR`).
+Le `ValidationReport` est un artefact immuable produit par le moteur, jamais approuvé, et référencé par la version validée. L'approbation d'un artefact est distincte de la validation d'une transition de workflow.
 
 ## 4. Versionnement
 

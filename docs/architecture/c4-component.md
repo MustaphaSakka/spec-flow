@@ -125,6 +125,8 @@ flowchart TB
     GVA --> PGR
 ```
 
+> **M2 — Production SDD Engine** : la décomposition détaillée du module `specification` (agrégats, validation multi-niveaux, graphe de traçabilité, stockage adressé par hash) est dans [`sdd-engine.md`](sdd-engine.md).
+
 ## Composants clés
 
 ### Module `workflow`

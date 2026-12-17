@@ -24,7 +24,7 @@ flowchart TB
     subgraph App["Couche application — modules hexagonaux"]
         WF["workflow\nmachine à états, cas d'usage,\nports sortants"]
         AE["agent_execution\nruntime d'agents, politiques d'outils"]
-        SPEC["specification\nartefacts, versions, lignée, validation"]
+        SPEC["specification — Production SDD Engine (M2)\ncatalogue, versions, validation, traçabilité"]
         HA["human_approval\ndemandes, décisions, révocation"]
         CR["code_repository\nespaces de travail, branches, PR"]
         GI["github_integration (M1)\nwebhooks signés, activation,\nintake, outbox WorkflowRequested"]
@@ -94,8 +94,8 @@ src/specflow/
     adapters/             # repositories PostgreSQL, handlers d'événements
   agent_execution/
     domain/ application/ adapters/   # runtime, tool policies, LlmGateway impl
-  specification/
-    domain/ application/ adapters/   # artefacts, validation, stockage objet
+  specification/                   # M2 : Production SDD Engine (spécification-management)
+    domain/ application/ adapters/   # artefacts canoniques, validation, traçabilité, content store
   human_approval/
     domain/ application/ adapters/
   code_repository/
@@ -120,6 +120,8 @@ Règles de dépendance vérifiées par des tests d'architecture :
 - Les modules n'importent d'un autre module que son paquet `contracts` / ports publiés (`workflow` peut dépendre des ports de `specification`, jamais de `specification.domain` directement).
 - Seul `bootstrap` connaît toutes les implémentations (composition root).
 - PostgreSQL : un schéma par module ; aucune requête inter-schémas hors vues contractuelles publiées.
+
+> **M2 — Production SDD Engine** : le module `specification` est détaillé dans [`sdd-engine.md`](sdd-engine.md) et le catalogue d'artefacts dans [`sdd-artifacts.md`](../specifications/sdd-artifacts.md).
 
 ## 4. Ports et adaptateurs
 
