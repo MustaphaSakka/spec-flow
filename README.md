@@ -2,7 +2,7 @@
 
 **Plateforme multi-agent de développement logiciel pilotée par les spécifications (Spec-Driven Development), de la GitHub Issue à la Pull Request.**
 
-> Statut : **M0 — validé et archivé ; M1 — implémenté** (archivage OpenSpec en attente de revue) ; **M2 — Production SDD Engine : implémenté** (revue et archivage OpenSpec en attente) ; **M3 — Workflow Orchestration & Human Approval : M3.1 implémenté et testé** (Event Delivery + Workflow Orchestrator), **M3.2 non démarré** (Human Approval réel, `ExpireApprovalBinding`, ponts SDD). Aucun agent, appel LLM ni exécution de code/PR n'est implémenté.
+> Statut : **M0 — validé et archivé ; M1 — implémenté** (archivage OpenSpec en attente de revue) ; **M2 — Production SDD Engine : implémenté** (revue et archivage OpenSpec en attente) ; **M3 — Workflow Orchestration & Human Approval : M3.1 implémenté et testé** (Event Delivery + Workflow Orchestrator), **M3.2 non démarré** (Human Approval réel, `ExpireApprovalBinding`, ponts SDD) ; **MVP-1 implémenté et testé** (orchestration déterministe avec 8 agents simulés, en attente de revue) ; **MVP-2 à MVP-5 non démarrés**.
 
 ## Vision
 
@@ -152,3 +152,14 @@ M3.1 implémenté dans `src/specflow/event_delivery/` et `src/specflow/workflow/
 - **Tests** : unitaires + intégration PostgreSQL/Testcontainers couvrant rollback/crash, leases expirés/fencing, concurrence recovery/finalisation, DLQ/rejeu, backoff relais, maintenance, corrélation `scope_id` sans appel SDD, autorisations, limites et intégration M2 réelle via `InMemoryApprovalGateway`.
 
 M3.1 n'implémente ni `human_approval`, ni `ExpireApprovalBinding`, ni aucun agent/LLM/PR ; aucune purge automatique n'est activée (OQ-06). `WorkflowCompleted` et les états aval `TESTING`/`REVIEWING`/`AWAITING_PR_APPROVAL`/`CREATING_PR`/`COMPLETED` sont réservés aux jalons ultérieurs (aucune complétion PR simulée). La livraison des événements de l'outbox workflow via Event Delivery est reportée au jalon disposant d'un consommateur. Les spans OpenTelemetry sont strictement techniques et séparés de l'observabilité IA/Langfuse (aucune dépendance Langfuse).
+
+## MVP — Pipeline agentique minimal (implémentation MVP-1)
+
+MVP-1 implémente l'orchestration déterministe séquentielle des 8 agents simulés sur `GitHub Issue → PRD → Spécification → Architecture → Plan → Code → Tests → Review → Pull Request`, en réutilisant M1, M2 et M3.1 :
+
+- Module `src/specflow/agent_execution/` : contrats stricts `AgentContext`/`AgentResult` des 8 agents, runtime validant avant effet (span technique OTel `agent.invocation`), agents simulés déterministes scriptables pour la CI ; aucun accès workflow/persistance, aucune décision humaine, aucune communication entre agents.
+- Extension `workflow` : contrat `StepExecutionResult` structuré, transitions `IMPLEMENTING → TESTING → REVIEWING → AWAITING_PR_APPROVAL/CREATING_PR → COMPLETED`, corrections bornées (3 par défaut, configurable) avec feedback persisté (`0004_mvp_1_workflow_feedback`), escalade à l'épuisement, garde de chaîne MVP complète avant PR, portes SPEC/PLAN/PR simulées explicitement non-production.
+- M2 : profil `mvp` v1 additif, requête `list_artifacts`, aucune modification des profils/contrats existants.
+- Bootstrap `src/specflow/bootstrap/mvp.py` et scénario déterministe `run_mvp_scenario` sans LLM, GitHub sortant, sandbox réelle, API/UI ni secret.
+
+Limites assumées : approbations simulées en mémoire (MVP-2), agents sans LLM (MVP-3), code/tests simulés sans workspace/sandbox (MVP-4), revue/PR simulées sans GitHub App ni création réelle (MVP-5). Voir `docs/architecture/agents.md` §6 et `docs/architecture/workflow-orchestrator.md` §12.

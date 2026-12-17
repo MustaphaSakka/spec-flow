@@ -6,13 +6,14 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timedelta
+from typing import Any
 from uuid import UUID, uuid4
 
 from ...shared.clock import Clock
 from ...shared.ids import IdGenerator
 from ...shared.tracing import NoOpTracer, TechnicalTracer, span_attributes
 from ..domain.errors import InvalidTransitionError, StepLeaseLostError
-from ..domain.model import WorkflowRun
+from ..domain.model import WorkflowRun, WorkflowStep
 from ..domain.state_machine import is_terminal
 from ..domain.value_objects import (
     DEFAULT_ACTIVE_STEP_BY_STATE,
@@ -29,7 +30,9 @@ from .contracts import (
     WorkflowTransitionRecord,
 )
 from .errors import WorkflowNotFoundError
+from .orchestrator import WorkflowConfig
 from .ports import (
+    SddPort,
     StepExecutorPort,
     WorkflowLogger,
     WorkflowMetrics,
@@ -96,6 +99,8 @@ class WorkflowStepService:
         config: WorkflowStepServiceConfig | None = None,
         worker_id: str | None = None,
         tracer: TechnicalTracer | None = None,
+        sdd: SddPort | None = None,
+        workflow_config: WorkflowConfig | None = None,
     ) -> None:
         self._uow_factory = uow_factory
         self._executor = executor
@@ -106,6 +111,8 @@ class WorkflowStepService:
         self._config = config or WorkflowStepServiceConfig()
         self._worker_id = worker_id or f"workflow-worker:{uuid4().hex[:12]}"
         self._tracer = tracer if tracer is not None else NoOpTracer()
+        self._sdd = sdd
+        self._workflow_config = workflow_config or WorkflowConfig()
 
     @property
     def worker_id(self) -> str:
@@ -204,6 +211,11 @@ class WorkflowStepService:
                     lease_epoch=lease_epoch,
                     correlation_id=run.correlation_id,
                     scope_id=run.scope_id,
+                    repository_id=run.repository_id,
+                    issue_number=run.issue_number,
+                    workflow_state=run.state.value,
+                    feedback=dict(run.feedback) if run.feedback is not None else None,
+                    iteration_counts=dict(run.iteration_counts),
                 )
                 claim_uow.save_workflow(run, created=False)
                 claim_uow.commit()
@@ -240,19 +252,58 @@ class WorkflowStepService:
             step = run.find_step(WorkflowStepId(step_id))
             original_attempt = step.current_attempt().attempt_number
             step_ref = WorkflowStepId(step_id)
+            step_name = step.step_name.value
+
+            if result.outcome is StepExecutorOutcome.SUCCEEDED:
+                if step_name == "implement" and not any(
+                    reference.kind == "CODE_CHANGE" for reference in result.external_references
+                ):
+                    result = StepExecutionResult(
+                        outcome=StepExecutorOutcome.PERMANENT_ERROR,
+                        error_code="MISSING_CODE_CHANGE",
+                        error_message="Coding result must contain a CODE_CHANGE reference",
+                        executor_ref=result.executor_ref,
+                        details=result.details,
+                    )
+                elif step_name == "review" and not self._mvp_chain_complete(run.scope_id):
+                    result = StepExecutionResult(
+                        outcome=StepExecutorOutcome.PERMANENT_ERROR,
+                        error_code="MVP_CHAIN_INCOMPLETE",
+                        error_message="MVP artifact chain is incomplete before Pull Request",
+                        executor_ref=result.executor_ref,
+                        details=result.details,
+                    )
+
             if result.outcome is StepExecutorOutcome.SUCCEEDED:
                 run.complete_step(step_ref, self._worker_id, lease_epoch, now, result.executor_ref)
-                uow.save_workflow(run, created=False)
                 self._emit_attempt_recorded(
                     uow,
                     run,
                     now,
                     step_id=step_id,
-                    step_name=step.step_name.value,
+                    step_name=step_name,
                     attempt=original_attempt,
                     outcome="SUCCEEDED",
                     executor_ref=result.executor_ref,
+                    result=result,
                 )
+                transition = self._success_transition(run, step_name, result)
+                if transition is not None:
+                    target, trigger, reason = transition
+                    self._apply_transition(
+                        uow,
+                        run,
+                        target,
+                        trigger,
+                        now=now,
+                        reason_code=reason,
+                        result=result,
+                        clear_feedback=True,
+                        step_name=step_name,
+                        attempt=original_attempt,
+                    )
+                else:
+                    uow.save_workflow(run, created=False)
                 self._confirm_fence(uow, step_id, lease_epoch)
                 uow.commit()
                 self._metrics.increment("workflow_steps_succeeded_total")
@@ -260,8 +311,168 @@ class WorkflowStepService:
                     "workflow_step_succeeded",
                     workflow_run_id=str(run_id),
                     step_id=str(step_id),
-                    step_name=step.step_name.value,
+                    step_name=step_name,
                     attempt=original_attempt,
+                    correlation_id=run.correlation_id,
+                )
+                return
+
+            if result.outcome is StepExecutorOutcome.NEEDS_CORRECTION:
+                error_code = result.error_code or "NEEDS_CORRECTION"
+                run.fail_step(
+                    step_ref,
+                    self._worker_id,
+                    lease_epoch,
+                    error_code,
+                    now,
+                    retryable=False,
+                    next_attempt_at=None,
+                )
+                self._emit_attempt_recorded(
+                    uow,
+                    run,
+                    now,
+                    step_id=step_id,
+                    step_name=step_name,
+                    attempt=original_attempt,
+                    outcome="NEEDS_CORRECTION",
+                    error_code=error_code,
+                    result=result,
+                )
+                feedback = self._correction_feedback(step_name, error_code, result)
+                max_corrections = self._workflow_config.max_correction_iterations
+                if int(run.iteration_counts.get("correction", 0)) >= max_corrections:
+                    self._apply_transition(
+                        uow,
+                        run,
+                        WorkflowState.ESCALATED,
+                        "CorrectionExhausted",
+                        now=now,
+                        reason_code="ITERATIONS_EXHAUSTED",
+                        feedback=feedback,
+                        result=result,
+                        fallback_failed=True,
+                        step_name=step_name,
+                        attempt=original_attempt,
+                    )
+                else:
+                    run.record_correction(now)
+                    run.set_feedback(feedback, now)
+                    if step_name == "test":
+                        self._apply_transition(
+                            uow,
+                            run,
+                            WorkflowState.IMPLEMENTING,
+                            "TestsFailed",
+                            now=now,
+                            reason_code=error_code,
+                            feedback=feedback,
+                            result=result,
+                            step_name=step_name,
+                            attempt=original_attempt,
+                        )
+                    elif step_name == "review":
+                        self._apply_transition(
+                            uow,
+                            run,
+                            WorkflowState.IMPLEMENTING,
+                            "ReviewChangesRequested",
+                            now=now,
+                            reason_code=error_code,
+                            feedback=feedback,
+                            result=result,
+                            step_name=step_name,
+                            attempt=original_attempt,
+                        )
+                    elif step_name in ("analyze", "specify", "architect", "plan"):
+                        self._schedule_correction_retry(
+                            uow,
+                            run,
+                            now,
+                            step_name=step_name,
+                            attempt=original_attempt,
+                            error_code=error_code,
+                            feedback=feedback,
+                            result=result,
+                        )
+                    else:
+                        self._apply_transition(
+                            uow,
+                            run,
+                            WorkflowState.ESCALATED,
+                            "CorrectionExhausted",
+                            now=now,
+                            reason_code="CORRECTION_NOT_SUPPORTED",
+                            feedback=feedback,
+                            result=result,
+                            fallback_failed=True,
+                            step_name=step_name,
+                            attempt=original_attempt,
+                        )
+                self._confirm_fence(uow, step_id, lease_epoch)
+                uow.commit()
+                self._metrics.increment("workflow_step_corrections_total")
+                self._logger.warning(
+                    "workflow_step_needs_correction",
+                    workflow_run_id=str(run_id),
+                    step_id=str(step_id),
+                    step_name=step_name,
+                    attempt=original_attempt,
+                    error_code=error_code,
+                    correlation_id=run.correlation_id,
+                )
+                return
+
+            if result.outcome in (StepExecutorOutcome.NEEDS_CLARIFICATION, StepExecutorOutcome.REFUSED):
+                error_code = result.error_code or result.outcome.value
+                run.fail_step(
+                    step_ref,
+                    self._worker_id,
+                    lease_epoch,
+                    error_code,
+                    now,
+                    retryable=False,
+                    next_attempt_at=None,
+                )
+                self._emit_attempt_recorded(
+                    uow,
+                    run,
+                    now,
+                    step_id=step_id,
+                    step_name=step_name,
+                    attempt=original_attempt,
+                    outcome=result.outcome.value,
+                    error_code=error_code,
+                    result=result,
+                )
+                feedback = {
+                    "source": result.outcome.value.lower(),
+                    "error_code": error_code,
+                    "message": result.feedback or result.error_message or error_code,
+                }
+                self._apply_transition(
+                    uow,
+                    run,
+                    WorkflowState.ESCALATED,
+                    result.outcome.value,
+                    now=now,
+                    reason_code=error_code,
+                    feedback=feedback,
+                    result=result,
+                    fallback_failed=True,
+                    step_name=step_name,
+                    attempt=original_attempt,
+                )
+                self._confirm_fence(uow, step_id, lease_epoch)
+                uow.commit()
+                self._metrics.increment("workflow_steps_escalated_total")
+                self._logger.warning(
+                    "workflow_step_escalated",
+                    workflow_run_id=str(run_id),
+                    step_id=str(step_id),
+                    step_name=step_name,
+                    attempt=original_attempt,
+                    outcome=result.outcome.value,
                     correlation_id=run.correlation_id,
                 )
                 return
@@ -296,6 +507,7 @@ class WorkflowStepService:
                         outcome="RETRY_SCHEDULED",
                         error_code=error_code,
                         next_attempt_at=step_after.next_attempt_at,
+                        result=result,
                     )
                     self._confirm_fence(uow, step_id, lease_epoch)
                     uow.commit()
@@ -315,10 +527,11 @@ class WorkflowStepService:
                     run,
                     now,
                     step_id=step_id,
-                    step_name=step.step_name.value,
+                    step_name=step_name,
                     attempt=original_attempt,
                     outcome="FAILED",
                     error_code=error_code,
+                    result=result,
                 )
                 self._escalate_on_exhaustion(uow, run, now, reason_code="STEP_RETRIES_EXHAUSTED")
                 self._confirm_fence(uow, step_id, lease_epoch)
@@ -329,7 +542,7 @@ class WorkflowStepService:
                     "workflow_step_retries_exhausted",
                     workflow_run_id=str(run_id),
                     step_id=str(step_id),
-                    step_name=step.step_name.value,
+                    step_name=step_name,
                     attempt=original_attempt,
                     error_code=error_code,
                     correlation_id=run.correlation_id,
@@ -353,10 +566,11 @@ class WorkflowStepService:
                 run,
                 now,
                 step_id=step_id,
-                step_name=step.step_name.value,
+                step_name=step_name,
                 attempt=original_attempt,
                 outcome="FAILED",
                 error_code=error_code,
+                result=result,
             )
             self._fail_workflow_on_permanent_step_error(uow, run, now, error_code)
             self._confirm_fence(uow, step_id, lease_epoch)
@@ -366,7 +580,7 @@ class WorkflowStepService:
                 "workflow_step_failed_permanently",
                 workflow_run_id=str(run_id),
                 step_id=str(step_id),
-                step_name=step.step_name.value,
+                step_name=step_name,
                 attempt=original_attempt,
                 error_code=error_code,
                 correlation_id=run.correlation_id,
@@ -384,6 +598,294 @@ class WorkflowStepService:
         except Exception:
             uow.rollback()
             raise
+
+    def _success_transition(
+        self, run: WorkflowRun, step_name: str, result: StepExecutionResult
+    ) -> tuple[WorkflowState, str, str] | None:
+        del step_name
+        del result
+        if run.state is WorkflowState.IMPLEMENTING:
+            return (WorkflowState.TESTING, "CodeChangeProduced", "code_change_produced")
+        if run.state is WorkflowState.TESTING:
+            return (WorkflowState.REVIEWING, "TestsExecuted", "tests_executed")
+        if run.state is WorkflowState.REVIEWING:
+            if self._workflow_config.pr_gate_enabled:
+                return (WorkflowState.AWAITING_PR_APPROVAL, "ReviewCompleted", "review_passed")
+            return (WorkflowState.CREATING_PR, "ReviewCompleted", "review_passed_pr_gate_disabled")
+        if run.state is WorkflowState.CREATING_PR:
+            return (WorkflowState.COMPLETED, "PullRequestCreated", "pull_request_created")
+        return None
+
+    def _mvp_chain_complete(self, scope_id: UUID) -> bool:
+        if self._sdd is None:
+            return True
+        snapshots = self._sdd.list_artifacts(scope_id)
+        validated: set[str] = set()
+        approved: set[str] = set()
+        for snapshot in snapshots:
+            if snapshot.freshness != "FRESH":
+                continue
+            if snapshot.status in ("VALIDATED", "APPROVED"):
+                validated.add(snapshot.artifact_type)
+            if snapshot.status == "APPROVED":
+                approved.add(snapshot.artifact_type)
+        required_validated = {
+            "PRD",
+            "TECHNICAL_SPECIFICATION",
+            "ARCHITECTURE_DOCUMENT",
+            "TASK",
+        }
+        required_approved = {"FUNCTIONAL_SPECIFICATION", "IMPLEMENTATION_PLAN"}
+        return required_validated <= validated and required_approved <= approved
+
+    @staticmethod
+    def _correction_feedback(step_name: str, error_code: str, result: StepExecutionResult) -> dict[str, Any]:
+        return {
+            "source": "step_correction",
+            "step_name": step_name,
+            "error_code": error_code,
+            "message": result.feedback or result.error_message or error_code,
+            "details": result.details or {},
+        }
+
+    @staticmethod
+    def _result_details(result: StepExecutionResult) -> dict[str, Any]:
+        return {
+            "outcome": result.outcome.value,
+            "error_code": result.error_code,
+            "error_message": result.error_message,
+            "executor_ref": result.executor_ref,
+            "feedback": result.feedback,
+            "artifacts": [
+                {
+                    "artifact_id": str(item.artifact_id),
+                    "artifact_type": item.artifact_type,
+                    "version_id": str(item.version_id),
+                    "version": item.version,
+                    "content_hash": item.content_hash,
+                    "schema_version": item.schema_version,
+                    "status": item.status,
+                }
+                for item in result.artifacts
+            ],
+            "external_references": [
+                {
+                    "external_reference_id": str(item.external_reference_id),
+                    "kind": item.kind,
+                    "external_id": item.external_id,
+                    "external_version": item.external_version,
+                    "content_hash": item.content_hash,
+                    "source_context": item.source_context,
+                }
+                for item in result.external_references
+            ],
+            "details": result.details or {},
+        }
+
+    def _apply_transition(
+        self,
+        uow: WorkflowUnitOfWork,
+        run: WorkflowRun,
+        to_state: WorkflowState,
+        trigger: str,
+        *,
+        now: datetime,
+        reason_code: str | None = None,
+        feedback: dict[str, Any] | None = None,
+        result: StepExecutionResult | None = None,
+        clear_feedback: bool = False,
+        fallback_failed: bool = False,
+        step_name: str | None = None,
+        attempt: int | None = None,
+        actor_id: str = "workflow_step_worker",
+    ) -> WorkflowStep | None:
+        from_state = run.state
+        target = to_state
+        with self._tracer.start_span(
+            "workflow.transition",
+            span_attributes(
+                workflow_run_id=str(run.id.value),
+                correlation_id=run.correlation_id,
+                from_state=from_state.value,
+                to_state=to_state.value,
+                trigger=trigger,
+                reason_code=reason_code,
+            ),
+        ) as span:
+            try:
+                run.transition(target, trigger, now, reason_code=reason_code)
+            except InvalidTransitionError:
+                if not fallback_failed:
+                    raise
+                try:
+                    target = WorkflowState.FAILED
+                    run.transition(target, trigger, now, reason_code=reason_code)
+                except InvalidTransitionError:
+                    target = WorkflowState.ESCALATED
+                    run.transition(target, trigger, now, reason_code=reason_code)
+            if feedback is not None:
+                run.set_feedback(feedback, now)
+            elif clear_feedback:
+                run.set_feedback(None, now)
+            for active in run.steps:
+                if active.is_active:
+                    active.cancel(now)
+            step = run.schedule_active_step(now) if target in DEFAULT_ACTIVE_STEP_BY_STATE else None
+            uow.save_workflow(run, created=False)
+            details: dict[str, Any] = {"trigger": trigger}
+            if result is not None:
+                details["result"] = self._result_details(result)
+            if feedback is not None:
+                details["feedback"] = feedback
+            if step_name is not None:
+                details["step_name"] = step_name
+            if attempt is not None:
+                details["attempt"] = attempt
+            uow.append_transition(
+                WorkflowTransitionRecord(
+                    workflow_run_id=run.id.value,
+                    occurred_at=now,
+                    trigger=trigger,
+                    from_state=from_state.value,
+                    to_state=target.value,
+                    actor_id=actor_id,
+                    correlation_id=run.correlation_id,
+                    reason_code=reason_code,
+                    details=details,
+                )
+            )
+            if target in SUSPENDED_STATES:
+                self._emit_simple(
+                    uow,
+                    run,
+                    "WorkflowSuspended",
+                    now,
+                    {
+                        "previous_state": from_state.value,
+                        "state": target.value,
+                        "reason_code": reason_code,
+                    },
+                )
+            elif from_state in SUSPENDED_STATES:
+                self._emit_simple(
+                    uow,
+                    run,
+                    "WorkflowResumed",
+                    now,
+                    {
+                        "previous_state": from_state.value,
+                        "state": target.value,
+                        "reason_code": reason_code,
+                    },
+                )
+            if target is WorkflowState.ESCALATED:
+                self._emit_simple(
+                    uow,
+                    run,
+                    "WorkflowEscalated",
+                    now,
+                    {"previous_state": from_state.value, "state": target.value, "reason_code": reason_code},
+                )
+            elif target is WorkflowState.COMPLETED:
+                self._emit_simple(
+                    uow,
+                    run,
+                    "WorkflowCompleted",
+                    now,
+                    {"previous_state": from_state.value, "state": target.value, "reason_code": reason_code},
+                )
+            elif target is WorkflowState.FAILED:
+                self._emit_simple(
+                    uow,
+                    run,
+                    "WorkflowFailed",
+                    now,
+                    {"previous_state": from_state.value, "state": target.value, "reason_code": reason_code},
+                )
+            elif target is WorkflowState.CANCELLED:
+                self._emit_simple(
+                    uow,
+                    run,
+                    "WorkflowCancelled",
+                    now,
+                    {"previous_state": from_state.value, "state": target.value, "reason_code": reason_code},
+                )
+            if step is not None:
+                self._emit_simple(
+                    uow,
+                    run,
+                    "StepScheduled",
+                    now,
+                    {
+                        "step_id": str(step.id.value),
+                        "step_name": step.step_name.value,
+                        "attempt": step.attempt,
+                        "previous_state": from_state.value,
+                        "state": target.value,
+                    },
+                )
+            self._metrics.increment("workflow_transitions_total")
+            self._logger.info(
+                "workflow_transition",
+                workflow_run_id=str(run.id.value),
+                from_state=from_state.value,
+                to_state=target.value,
+                trigger=trigger,
+                correlation_id=run.correlation_id,
+            )
+            span.set_attribute("to_state", target.value)
+            span.set_attribute("outcome", "applied")
+        return step
+
+    def _schedule_correction_retry(
+        self,
+        uow: WorkflowUnitOfWork,
+        run: WorkflowRun,
+        now: datetime,
+        *,
+        step_name: str,
+        attempt: int,
+        error_code: str,
+        feedback: dict[str, Any],
+        result: StepExecutionResult,
+    ) -> None:
+        state = run.state
+        step = run.schedule_active_step(now)
+        uow.save_workflow(run, created=False)
+        uow.append_transition(
+            WorkflowTransitionRecord(
+                workflow_run_id=run.id.value,
+                occurred_at=now,
+                trigger="CorrectionScheduled",
+                from_state=state.value,
+                to_state=state.value,
+                actor_id="workflow_step_worker",
+                correlation_id=run.correlation_id,
+                reason_code=error_code,
+                details={
+                    "trigger": "CorrectionScheduled",
+                    "step_name": step_name,
+                    "attempt": attempt,
+                    "feedback": feedback,
+                    "result": self._result_details(result),
+                },
+            )
+        )
+        if step is not None:
+            self._emit_simple(
+                uow,
+                run,
+                "StepScheduled",
+                now,
+                {
+                    "step_id": str(step.id.value),
+                    "step_name": step.step_name.value,
+                    "attempt": step.attempt,
+                    "previous_state": state.value,
+                    "state": state.value,
+                },
+            )
+        self._metrics.increment("workflow_transitions_total")
 
     def _confirm_fence(self, uow: WorkflowUnitOfWork, step_id: UUID, lease_epoch: int) -> None:
         if not uow.confirm_step_fence(step_id, self._worker_id, lease_epoch):
@@ -792,6 +1294,7 @@ class WorkflowStepService:
         error_code: str | None = None,
         executor_ref: str | None = None,
         next_attempt_at: datetime | None = None,
+        result: StepExecutionResult | None = None,
     ) -> None:
         extra: dict[str, object] = {
             "step_id": str(step_id),
@@ -805,6 +1308,8 @@ class WorkflowStepService:
             extra["executor_ref"] = executor_ref
         if next_attempt_at is not None:
             extra["next_attempt_at"] = next_attempt_at.isoformat()
+        if result is not None:
+            extra["result"] = self._result_details(result)
         self._emit_simple(uow, run, "StepAttemptRecorded", now, extra)
 
     def _emit_simple(

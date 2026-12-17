@@ -16,7 +16,7 @@ Objectif : une plateforme robuste, industrialisable et extensible, fondée sur u
 - **M2 `specification`** : implémenté et testé.
 - **M3.1 `event_delivery` + `workflow`** : implémenté et testé.
 - **M3.2 (`human_approval`, ponts SDD, `ExpireApprovalBinding`)** : non démarré ; aligné sur le sous-ensemble MVP-2.
-- **MVP — Pipeline agentique minimal** : **MVP-0 cadré** (documentation, ADR-0025, OpenSpec, en attente de revue) ; **MVP-1 à MVP-5 non démarrés**.
+- **MVP — Pipeline agentique minimal** : **MVP-0 cadré** (documentation, ADR-0025, OpenSpec, en attente de revue) ; **MVP-1 implémenté et testé** (orchestration déterministe avec 8 agents simulés, en attente de revue) ; **MVP-2 à MVP-5 non démarrés**.
 
 ## 1bis. Priorité MVP
 
@@ -83,7 +83,7 @@ Bounded contexts et responsabilités :
 - `event_delivery` (schéma `eventing`) : consommation fiable des outbox productrices ; ne possède pas les tables outbox des producteurs.
 - `workflow` (schéma `workflow`) : état et transitions des `WorkflowRun`, `WorkflowStep`, `StepAttempt`, commandes, outbox workflow.
 - `human_approval` (schéma `approval`) : à créer en M3.2/MVP-2 uniquement, avec décisions/politiques/identité par ports.
-- `agent_execution`, `code_repository`, `quality_review` : prévus par les incréments MVP-1 à MVP-5 selon les specs existantes ; non créés à ce jour.
+- `agent_execution` : créé en MVP-1 (domaine pur, contrats Pydantic des 8 agents, runtime simulé déterministe) ; ne dépend jamais de `workflow`. `code_repository`, `quality_review` : prévus par MVP-4/MVP-5 ; non créés à ce jour.
 - `shared` : uniquement des abstractions techniques transverses ; aucune logique métier.
 
 Interdits :

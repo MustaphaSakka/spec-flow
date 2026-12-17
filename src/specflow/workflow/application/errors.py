@@ -27,3 +27,7 @@ class SddUnavailableError(WorkflowApplicationError):
 
 class SddReferenceNotFoundError(WorkflowApplicationError):
     """Référence SDD définitivement introuvable."""
+
+
+class SddOperationError(Exception):
+    """Opération SDD refusée définitivement (validation, conflit ou règle métier)."""

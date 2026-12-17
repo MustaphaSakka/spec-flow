@@ -100,6 +100,12 @@ class WorkflowConfig:
     max_attempts_per_step: int = 3
     max_steps: int | None = None
     max_duration_seconds: int | None = None
+    pr_gate_enabled: bool = True
+    max_correction_iterations: int = 3
+
+    def __post_init__(self) -> None:
+        if self.max_correction_iterations <= 0:
+            raise ValueError("max_correction_iterations must be positive")
 
 
 class WorkflowOrchestratorService:
@@ -359,6 +365,13 @@ class WorkflowOrchestratorService:
                 "ARCHITECTURE_DOCUMENT",
                 "TECHNICAL_SPECIFICATION",
             ):
+                if self._config.profile_key == "mvp" and not self._architecture_artifacts_complete(run.scope_id):
+                    self._logger.info(
+                        "workflow_architecture_artifacts_waiting",
+                        workflow_run_id=str(run.id.value),
+                        artifact_type=artifact_type,
+                    )
+                    return
                 self._perform_transition(
                     uow,
                     run,
@@ -366,7 +379,7 @@ class WorkflowOrchestratorService:
                     "ArtifactValidated",
                     actor_id=message.envelope.source_module,
                     now=now,
-                    reason_code=f"{artifact_type.lower()}_validated",
+                    reason_code="architecture_validated",
                     causation_id=str(message.envelope.event_id),
                 )
                 return
@@ -407,6 +420,7 @@ class WorkflowOrchestratorService:
             "FUNCTIONAL_SPECIFICATION",
             "TECHNICAL_SPECIFICATION",
         ):
+            run.set_feedback(None, now)
             self._perform_transition(
                 uow,
                 run,
@@ -419,6 +433,7 @@ class WorkflowOrchestratorService:
             )
             return
         if run.state is WorkflowState.AWAITING_PLAN_APPROVAL and artifact_type == "IMPLEMENTATION_PLAN":
+            run.set_feedback(None, now)
             self._perform_transition(
                 uow,
                 run,
@@ -521,6 +536,7 @@ class WorkflowOrchestratorService:
             )
             return
         try:
+            run.set_feedback(None, now)
             self._perform_transition(
                 uow,
                 run,
@@ -558,7 +574,31 @@ class WorkflowOrchestratorService:
                 target_type=target_type,
             )
             return
+        reason = message.envelope.payload.get("reason")
+        feedback = {
+            "source": "approval_rejected",
+            "gate_key": gate_key,
+            "target_type": target_type,
+            "reason": reason if isinstance(reason, str) else "approval_rejected",
+        }
+        if int(run.iteration_counts.get("correction", 0)) >= self._config.max_correction_iterations:
+            try:
+                self._perform_transition(
+                    uow,
+                    run,
+                    WorkflowState.ESCALATED,
+                    "ApprovalRejected",
+                    actor_id="human_approval",
+                    now=now,
+                    reason_code="ITERATIONS_EXHAUSTED",
+                    causation_id=str(message.envelope.event_id),
+                )
+            except InvalidTransitionError:
+                self._logger.info("approval_rejected_escalation_rejected", workflow_run_id=str(run.id.value))
+            return
         try:
+            run.record_correction(now)
+            run.set_feedback(feedback, now)
             self._perform_transition(
                 uow,
                 run,
@@ -640,6 +680,16 @@ class WorkflowOrchestratorService:
             max_duration_seconds=max_duration,
         )
         return True
+
+    def _architecture_artifacts_complete(self, scope_id: UUID) -> bool:
+        snapshots = self._sdd.list_artifacts(scope_id)
+        required = {"ARCHITECTURE_DOCUMENT", "TECHNICAL_SPECIFICATION"}
+        validated_types = {
+            snapshot.artifact_type
+            for snapshot in snapshots
+            if snapshot.status in ("VALIDATED", "APPROVED") and snapshot.freshness == "FRESH"
+        }
+        return required <= validated_types
 
     @staticmethod
     def _cache_artifact_scope(
@@ -1063,6 +1113,15 @@ class WorkflowOrchestratorService:
         try:
             run = self._require_workflow(uow, workflow_id, for_update=False)
             return workflow_to_view(run)
+        finally:
+            uow.rollback()
+
+    def get_latest_workflow_for_issue(self, repository_id: int, issue_number: int) -> WorkflowRunView | None:
+        uow = self._uow_factory.create()
+        uow.begin()
+        try:
+            run = uow.find_latest_workflow_by_issue(repository_id, issue_number)
+            return workflow_to_view(run) if run is not None else None
         finally:
             uow.rollback()
 

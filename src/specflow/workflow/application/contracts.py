@@ -69,9 +69,56 @@ class WorkflowCommandResult(BaseModel):
 
 class StepExecutorOutcome(StrEnum):
     SUCCEEDED = "SUCCEEDED"
+    NEEDS_CORRECTION = "NEEDS_CORRECTION"
+    NEEDS_CLARIFICATION = "NEEDS_CLARIFICATION"
+    REFUSED = "REFUSED"
     TRANSIENT_ERROR = "TRANSIENT_ERROR"
     PERMANENT_ERROR = "PERMANENT_ERROR"
     CANCELLED = "CANCELLED"
+
+
+@dataclass(frozen=True, slots=True)
+class ProducedArtifactRef:
+    artifact_id: UUID
+    artifact_type: str
+    version_id: UUID
+    version: int
+    content_hash: str
+    schema_version: int
+    status: str
+
+
+@dataclass(frozen=True, slots=True)
+class ProducedExternalReference:
+    external_reference_id: UUID
+    kind: str
+    external_id: str
+    external_version: str
+    content_hash: str
+    source_context: str
+
+
+@dataclass(frozen=True, slots=True)
+class ArtifactSnapshot:
+    artifact_id: UUID
+    artifact_type: str
+    version: int
+    version_id: UUID
+    content_hash: str
+    schema_version: int
+    status: str
+    freshness: str
+    approval_valid: bool
+    usable: bool
+    revision: int
+
+
+@dataclass(frozen=True, slots=True)
+class ValidationSnapshot:
+    outcome: str
+    promoted: bool
+    report_id: UUID | None = None
+    findings: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -83,6 +130,11 @@ class StepExecutionRequest:
     lease_epoch: int
     correlation_id: str
     scope_id: UUID
+    repository_id: int = 0
+    issue_number: int = 0
+    workflow_state: str = ""
+    feedback: dict[str, Any] | None = None
+    iteration_counts: dict[str, int] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -91,6 +143,10 @@ class StepExecutionResult:
     error_code: str | None = None
     error_message: str | None = None
     executor_ref: str | None = None
+    feedback: str | None = None
+    artifacts: tuple[ProducedArtifactRef, ...] = ()
+    external_references: tuple[ProducedExternalReference, ...] = ()
+    details: dict[str, Any] | None = None
 
 
 class ArtifactRefPayload(BaseModel):
@@ -123,6 +179,7 @@ class ApprovalEventPayload(BaseModel):
     policy_version: str | None = None
     correlation_id: str | None = None
     causation_id: str | None = None
+    reason: str | None = Field(default=None, max_length=500)
 
 
 class RepositoryPayload(BaseModel):

@@ -156,3 +156,12 @@ MVP-0 ne modifie ni code ni base. Les incréments suivants livreront leurs migra
 - Budgets tokens, coûts et durées — valeurs et seuils à arbitrer avant MVP-3 ; épuisement → `ESCALATED` par défaut.
 - Politique de rétention OQ-06 — aucune durée fixée, aucune purge automatique avant arbitrage.
 - Seuils/politiques avancés OQ-05 (risk/four-eyes/etc.) — les portes MVP sont fixes (SPEC/PLAN obligatoires, PR par défaut configurable) ; les seuils avancés restent hors MVP initial.
+
+## Décisions d'implémentation MVP-1
+
+- Profil M2 `mvp` v1 additif (types requis vides, types optionnels = catalogue complet, aucune dépendance amont obligatoire) ; `minimal`/`standard` inchangés ; complétude de chaîne vérifiée par les gardes workflow via la requête additive `list_artifacts`.
+- Persistance du feedback de correction dans `workflow.workflow_runs.feedback` (migration réversible `0004_mvp_1_workflow_feedback`) et compteur `iteration_counts["correction"]` ; maximum par défaut 3, configurable via `WorkflowConfig`/`MvpScenarioConfig`.
+- Les étapes artefacts restent déclenchées par les événements M2 ; les étapes `implement`/`test`/`review`/`create_pr` sont déclenchées par `StepExecutionResult` dans la transaction de fencing M3.1.
+- Les agents ne persistent rien : `SimulatedAgentStepExecutor` traduit les sorties validées en commandes M2 avec clés d'idempotence `(workflow_run_id, step_name, attempt)` et détecte les rejeux par hash de contenu déjà validé.
+- Approbations simulées MVP-1 : `SimulatedApprovalProcessor` est un adaptateur de test explicite (identifiant `simulated-approver`, aucune persistance `human_approval`) ; les commandes d'orchestration refusent `AGENT`/`SYSTEM`.
+- Bootstrap dédié `src/specflow/bootstrap/mvp.py` et mode CI déterministe sans LLM/GitHub/sandbox/secrets ; aucun outil réel n'est exécuté en MVP-1.

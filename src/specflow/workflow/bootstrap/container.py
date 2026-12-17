@@ -123,6 +123,7 @@ def build_workflow_runtime(
     maintenance_config: MaintenanceConfig | None = None,
     auto_start_maintenance: bool = True,
     maintenance_monotonic: Callable[[], float] | None = None,
+    simulated_approvals: Callable[[], int] | None = None,
 ) -> WorkflowRuntime:
     runtime_clock = clock if clock is not None else SystemClock()
     runtime_ids = id_generator if id_generator is not None else Uuid4Generator()
@@ -134,7 +135,8 @@ def build_workflow_runtime(
         return SqlAlchemyInboxParticipant(connection)
 
     workflow_uow_factory = SqlAlchemyWorkflowUnitOfWorkFactory(engine, inbox_factory)
-    effective_sdd_port = sdd_port if sdd_port is not None else SpecificationEngineSddPort(specification_engine)
+    effective_sdd_port: SddPort = sdd_port if sdd_port is not None else SpecificationEngineSddPort(specification_engine)
+    effective_workflow_config = workflow_config or WorkflowConfig()
     orchestrator = WorkflowOrchestratorService(
         uow_factory=workflow_uow_factory,
         sdd=effective_sdd_port,
@@ -142,7 +144,7 @@ def build_workflow_runtime(
         id_generator=runtime_ids,
         logger=logger,
         metrics=collector,
-        config=workflow_config or WorkflowConfig(),
+        config=effective_workflow_config,
         gate_policy=gate_policy or DefaultGatePolicy(),
         tracer=runtime_tracer,
     )
@@ -156,6 +158,8 @@ def build_workflow_runtime(
         config=step_config or WorkflowStepServiceConfig(),
         worker_id=worker_id,
         tracer=runtime_tracer,
+        sdd=effective_sdd_port,
+        workflow_config=effective_workflow_config,
     )
 
     subscriptions = StaticSubscriptionRegistry()
@@ -204,6 +208,7 @@ def build_workflow_runtime(
         metrics=collector,
         config=maintenance_config,
         monotonic=maintenance_monotonic if maintenance_monotonic is not None else time.monotonic,
+        simulated_approvals=simulated_approvals,
     )
     runtime = WorkflowRuntime(
         orchestrator=orchestrator,

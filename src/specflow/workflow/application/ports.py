@@ -1,15 +1,21 @@
 from __future__ import annotations
 
+from collections.abc import Sequence
 from datetime import datetime
 from typing import Protocol
 from uuid import UUID
 
 from ..domain.model import WorkflowRun
 from .contracts import (
+    ArtifactRefPayload,
+    ArtifactSnapshot,
     CachedArtifactScope,
+    ProducedArtifactRef,
+    ProducedExternalReference,
     StepExecutionRequest,
     StepExecutionResult,
     StoredCommand,
+    ValidationSnapshot,
     WorkflowOutboxEvent,
     WorkflowTransitionRecord,
 )
@@ -35,6 +41,51 @@ class SddPort(Protocol):
 
     def get_artifact_scope(self, artifact_id: UUID) -> tuple[UUID, str] | None: ...
 
+    def list_artifacts(self, scope_id: UUID) -> list[ArtifactSnapshot]: ...
+
+    def propose_artifact_version(
+        self,
+        *,
+        scope_id: UUID,
+        artifact_type: str,
+        schema_version: int,
+        content: dict[str, object],
+        caller_role: str,
+        caller_actor_id: str,
+        invocation_id: str,
+        idempotency_key: str,
+        artifact_id: UUID | None = None,
+        expected_version: int | None = None,
+        upstream_refs: Sequence[ArtifactRefPayload] = (),
+    ) -> ProducedArtifactRef: ...
+
+    def submit_for_validation(
+        self,
+        *,
+        artifact_id: UUID,
+        version_id: UUID,
+        caller_role: str,
+        caller_actor_id: str,
+        invocation_id: str,
+        idempotency_key: str,
+        expected_version: int | None = None,
+    ) -> ValidationSnapshot: ...
+
+    def record_external_reference(
+        self,
+        *,
+        scope_id: UUID,
+        kind: str,
+        external_id: str,
+        external_version: str,
+        content_hash: str,
+        source_context: str,
+        caller_role: str,
+        caller_actor_id: str,
+        invocation_id: str,
+        idempotency_key: str,
+    ) -> ProducedExternalReference: ...
+
 
 class StepExecutorPort(Protocol):
     def execute(self, request: StepExecutionRequest) -> StepExecutionResult: ...
@@ -54,6 +105,7 @@ class WorkflowUnitOfWork(Protocol):
 
     def get_workflow(self, workflow_id: UUID, *, for_update: bool = False) -> WorkflowRun | None: ...
     def find_active_workflow_by_issue(self, repository_id: int, issue_number: int) -> WorkflowRun | None: ...
+    def find_latest_workflow_by_issue(self, repository_id: int, issue_number: int) -> WorkflowRun | None: ...
     def find_active_workflow_by_scope(self, scope_id: UUID) -> WorkflowRun | None: ...
     def find_workflow_by_request_event(self, event_id: UUID) -> WorkflowRun | None: ...
     def find_workflow_by_idempotency_key(self, key: str) -> WorkflowRun | None: ...

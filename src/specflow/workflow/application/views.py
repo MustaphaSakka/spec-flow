@@ -50,6 +50,8 @@ class WorkflowRunView(_ViewModel):
     state: str
     cycle: int
     revision: int
+    iteration_counts: dict[str, int]
+    feedback: dict[str, object] | None
     correlation_id: str
     request_event_id: UUID
     request_idempotency_key: str
@@ -106,6 +108,8 @@ def workflow_to_view(run: WorkflowRun) -> WorkflowRunView:
         state=run.state.value,
         cycle=run.cycle.value,
         revision=run.revision,
+        iteration_counts=dict(run.iteration_counts),
+        feedback=dict(run.feedback) if run.feedback is not None else None,
         correlation_id=run.correlation_id,
         request_event_id=run.request_event_id,
         request_idempotency_key=run.request_idempotency_key,

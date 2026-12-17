@@ -1,19 +1,37 @@
 from __future__ import annotations
 
+from collections.abc import Sequence
 from uuid import UUID
 
+from ...specification.application.contracts.commands import (
+    ArtifactRefModel,
+    CreateScopeCommand,
+    ProposeArtifactVersionCommand,
+    RecordExternalReferenceCommand,
+    SubmitForValidationCommand,
+)
 from ...specification.application.contracts.commands import CallerModel as SddCallerModel
-from ...specification.application.contracts.commands import CreateScopeCommand
 from ...specification.application.engine import SpecificationEngine
 from ...specification.application.errors import (
-    NotFoundError as SddNotFoundError,
-)
-from ...specification.application.errors import (
+    ApplicationError,
     RuleSetUnavailableError,
     VersionConflictError,
 )
+from ...specification.application.errors import NotFoundError as SddNotFoundError
+from ...specification.domain.errors import SpecificationError
 from ...specification.domain.value_objects import ActorKind
-from ..application.errors import SddReferenceNotFoundError, SddUnavailableError
+from ..application.contracts import (
+    ArtifactRefPayload,
+    ArtifactSnapshot,
+    ProducedArtifactRef,
+    ProducedExternalReference,
+    ValidationSnapshot,
+)
+from ..application.errors import (
+    SddOperationError,
+    SddReferenceNotFoundError,
+    SddUnavailableError,
+)
 
 
 class SpecificationEngineSddPort:
@@ -58,3 +76,180 @@ class SpecificationEngineSddPort:
         except Exception as exc:
             raise SddUnavailableError(f"specification engine unavailable: {type(exc).__name__}") from exc
         return view.scope_id, view.artifact_type
+
+    def list_artifacts(self, scope_id: UUID) -> list[ArtifactSnapshot]:
+        try:
+            views = self._engine.list_artifacts(scope_id)
+        except SddNotFoundError as exc:
+            raise SddReferenceNotFoundError("scope not found") from exc
+        except Exception as exc:
+            raise SddUnavailableError(f"specification engine unavailable: {type(exc).__name__}") from exc
+        snapshots: list[ArtifactSnapshot] = []
+        for view in views:
+            if not view.versions:
+                continue
+            latest = max(view.versions, key=lambda item: item.version_number)
+            snapshots.append(
+                ArtifactSnapshot(
+                    artifact_id=view.artifact_id,
+                    artifact_type=view.artifact_type,
+                    version=latest.version_number,
+                    version_id=latest.version_id,
+                    content_hash=latest.content_hash,
+                    schema_version=latest.schema_version,
+                    status=latest.status,
+                    freshness=latest.freshness,
+                    approval_valid=latest.approval_valid,
+                    usable=latest.usable,
+                    revision=view.revision,
+                )
+            )
+        return snapshots
+
+    def _agent_caller(self, role: str, actor_id: str, invocation_id: str) -> SddCallerModel:
+        return SddCallerModel(
+            kind=ActorKind.AGENT,
+            role=role,
+            actor_id=actor_id,
+            agent_version="mvp-sim-1",
+            invocation_id=invocation_id,
+            prompt_version="simulated-v1",
+            model="simulated",
+        )
+
+    def _map_permanent(self, exc: Exception) -> SddOperationError:
+        return SddOperationError(f"{type(exc).__name__}: {exc}")
+
+    def propose_artifact_version(
+        self,
+        *,
+        scope_id: UUID,
+        artifact_type: str,
+        schema_version: int,
+        content: dict[str, object],
+        caller_role: str,
+        caller_actor_id: str,
+        invocation_id: str,
+        idempotency_key: str,
+        artifact_id: UUID | None = None,
+        expected_version: int | None = None,
+        upstream_refs: Sequence[ArtifactRefPayload] = (),
+    ) -> ProducedArtifactRef:
+        from ...specification.domain.value_objects import ArtifactType
+
+        try:
+            artifact_kind = ArtifactType(artifact_type)
+        except ValueError as exc:
+            raise SddOperationError(f"unknown artifact type: {artifact_type}") from exc
+        refs = [
+            ArtifactRefModel(
+                artifact_id=ref.artifact_id,
+                version=ref.version,
+                content_hash=ref.content_hash,
+                schema_version=ref.schema_version,
+            )
+            for ref in upstream_refs
+        ]
+        command = ProposeArtifactVersionCommand(
+            scope_id=scope_id,
+            artifact_type=artifact_kind,
+            schema_version=schema_version,
+            content=content,
+            caller=self._agent_caller(caller_role, caller_actor_id, invocation_id),
+            idempotency_key=idempotency_key,
+            artifact_id=artifact_id,
+            expected_version=expected_version,
+            upstream_refs=refs,
+        )
+        try:
+            result = self._engine.propose_artifact_version(command)
+        except (ApplicationError, SpecificationError) as exc:
+            raise self._map_permanent(exc) from exc
+        except Exception as exc:
+            raise SddUnavailableError(f"specification engine unavailable: {type(exc).__name__}") from exc
+        return ProducedArtifactRef(
+            artifact_id=result.artifact_id,
+            artifact_type=artifact_type,
+            version_id=result.version_id,
+            version=result.version_number,
+            content_hash=result.content_hash,
+            schema_version=result.schema_version,
+            status=result.status,
+        )
+
+    def submit_for_validation(
+        self,
+        *,
+        artifact_id: UUID,
+        version_id: UUID,
+        caller_role: str,
+        caller_actor_id: str,
+        invocation_id: str,
+        idempotency_key: str,
+        expected_version: int | None = None,
+    ) -> ValidationSnapshot:
+        command = SubmitForValidationCommand(
+            artifact_id=artifact_id,
+            version_id=version_id,
+            caller=self._agent_caller(caller_role, caller_actor_id, invocation_id),
+            idempotency_key=idempotency_key,
+            expected_version=expected_version,
+        )
+        try:
+            result = self._engine.submit_for_validation(command)
+        except (ApplicationError, SpecificationError) as exc:
+            raise self._map_permanent(exc) from exc
+        except Exception as exc:
+            raise SddUnavailableError(f"specification engine unavailable: {type(exc).__name__}") from exc
+        findings = tuple(f"{finding.code}:{finding.message}" for finding in result.findings)
+        return ValidationSnapshot(
+            outcome=result.outcome,
+            promoted=result.promoted,
+            report_id=result.report_id,
+            findings=findings,
+        )
+
+    def record_external_reference(
+        self,
+        *,
+        scope_id: UUID,
+        kind: str,
+        external_id: str,
+        external_version: str,
+        content_hash: str,
+        source_context: str,
+        caller_role: str,
+        caller_actor_id: str,
+        invocation_id: str,
+        idempotency_key: str,
+    ) -> ProducedExternalReference:
+        from ...specification.domain.value_objects import ExternalReferenceKind
+
+        try:
+            reference_kind = ExternalReferenceKind(kind)
+        except ValueError as exc:
+            raise SddOperationError(f"unknown external reference kind: {kind}") from exc
+        command = RecordExternalReferenceCommand(
+            scope_id=scope_id,
+            kind=reference_kind,
+            external_id=external_id,
+            external_version=external_version,
+            content_hash=content_hash,
+            source_context=source_context,
+            caller=self._agent_caller(caller_role, caller_actor_id, invocation_id),
+            idempotency_key=idempotency_key,
+        )
+        try:
+            result = self._engine.record_external_reference(command)
+        except (ApplicationError, SpecificationError) as exc:
+            raise self._map_permanent(exc) from exc
+        except Exception as exc:
+            raise SddUnavailableError(f"specification engine unavailable: {type(exc).__name__}") from exc
+        return ProducedExternalReference(
+            external_reference_id=result.external_reference_id,
+            kind=result.kind,
+            external_id=result.external_id,
+            external_version=result.external_version,
+            content_hash=result.content_hash,
+            source_context=source_context,
+        )

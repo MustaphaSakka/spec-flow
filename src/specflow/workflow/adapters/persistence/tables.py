@@ -41,6 +41,7 @@ workflow_runs = Table(
     Column("policy_version", String(64), nullable=True),
     Column("risk_level", String(32), nullable=True),
     Column("iteration_counts", JSONB, nullable=False),
+    Column("feedback", JSONB, nullable=True),
     Column("limits", JSONB, nullable=False),
     Column("terminal_reason", String(500), nullable=True),
     Column("escalation_reason", String(500), nullable=True),

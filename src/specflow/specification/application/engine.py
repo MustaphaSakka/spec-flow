@@ -1670,6 +1670,18 @@ class SpecificationEngine:
         finally:
             uow.rollback()
 
+    def list_artifacts(self, scope_id: UUID) -> list[ArtifactView]:
+        """Vue en lecture seule de tous les artefacts d'un scope (lecture applicative publiée)."""
+        uow = self._uow_factory.create()
+        uow.begin()
+        try:
+            self._require_scope(uow, ScopeId(scope_id))
+            now = self._clock.now()
+            artifacts = uow.list_artifacts_by_scope(ScopeId(scope_id))
+            return [self._artifact_view(artifact, now) for artifact in artifacts]
+        finally:
+            uow.rollback()
+
     def get_version(self, artifact_id: UUID, version_number: int) -> ArtifactVersionView:
         uow = self._uow_factory.create()
         uow.begin()

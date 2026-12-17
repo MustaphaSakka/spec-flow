@@ -315,4 +315,17 @@ def builtin_profiles() -> tuple[ArtifactProfile, ...]:
         rule_set_version=1,
         published_at=BUILTIN_PUBLISHED_AT,
     )
-    return (standard, minimal)
+    mvp = ArtifactProfile(
+        profile_key="mvp",
+        version=1,
+        required_types=frozenset(),
+        optional_types=frozenset(ArtifactType),
+        required_upstream=(),
+        approval_overrides=(),
+        semantic_review_required=False,
+        require_evidence=False,
+        rule_set_key="default",
+        rule_set_version=1,
+        published_at=BUILTIN_PUBLISHED_AT,
+    )
+    return (standard, minimal, mvp)

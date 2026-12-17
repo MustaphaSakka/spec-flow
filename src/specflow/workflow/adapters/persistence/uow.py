@@ -142,6 +142,22 @@ class SqlAlchemyWorkflowUnitOfWork:
             return None
         return self.get_workflow(UUID(str(row[0])))
 
+    def find_latest_workflow_by_issue(self, repository_id: int, issue_number: int) -> WorkflowRun | None:
+        row = (
+            self._connection()
+            .execute(
+                select(workflow_runs.c.id)
+                .where(
+                    workflow_runs.c.repository_id == repository_id,
+                    workflow_runs.c.issue_number == issue_number,
+                )
+                .order_by(workflow_runs.c.created_at.desc(), workflow_runs.c.id.desc())
+                .limit(1)
+            )
+            .first()
+        )
+        return self.get_workflow(UUID(str(row[0]))) if row is not None else None
+
     def find_active_workflow_by_scope(self, scope_id: UUID) -> WorkflowRun | None:
         row = (
             self._connection()
@@ -226,6 +242,7 @@ class SqlAlchemyWorkflowUnitOfWork:
             policy_version=str(row["policy_version"]) if row["policy_version"] is not None else None,
             risk_level=str(row["risk_level"]) if row["risk_level"] is not None else None,
             iteration_counts=dict(row["iteration_counts"]) if isinstance(row["iteration_counts"], dict) else {},
+            feedback=dict(row["feedback"]) if isinstance(row["feedback"], dict) else None,
             limits=limits,
             terminal_reason=str(row["terminal_reason"]) if row["terminal_reason"] is not None else None,
             escalation_reason=str(row["escalation_reason"]) if row["escalation_reason"] is not None else None,
@@ -389,6 +406,7 @@ class SqlAlchemyWorkflowUnitOfWork:
             "policy_version": run.policy_version,
             "risk_level": run.risk_level,
             "iteration_counts": dict(run.iteration_counts),
+            "feedback": run.feedback,
             "limits": {
                 "max_attempts_per_step": run.limits.max_attempts_per_step,
                 "max_steps": run.limits.max_steps,

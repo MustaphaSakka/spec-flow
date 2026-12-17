@@ -240,6 +240,7 @@ forbidden_modules = [
     "specflow.event_delivery",
     "specflow.github_integration",
     "specflow.specification",
+    "specflow.agent_execution",
     "specflow.bootstrap",
 ]
 
@@ -267,6 +268,7 @@ forbidden_modules = [
     "specflow.event_delivery.adapters",
     "specflow.github_integration",
     "specflow.specification",
+    "specflow.agent_execution",
     "specflow.bootstrap",
 ]
 
@@ -288,6 +290,7 @@ forbidden_modules = [
     "specflow.github_integration",
     "specflow.specification.adapters",
     "specflow.specification.bootstrap",
+    "specflow.agent_execution.adapters",
 ]
 
 [[tool.importlinter.contracts]]
@@ -298,4 +301,95 @@ layers = [
     "specflow.workflow.adapters",
     "specflow.workflow.application",
     "specflow.workflow.domain",
+]
+
+[[tool.importlinter.contracts]]
+id = "agent-execution-domain-is-pure"
+name = "Le domaine agent_execution ne dépend d'aucun framework, ni de la persistance, ni d'autres contextes"
+type = "forbidden"
+source_modules = ["specflow.agent_execution.domain"]
+forbidden_modules = [
+    "fastapi",
+    "starlette",
+    "pydantic",
+    "pydantic_settings",
+    "sqlalchemy",
+    "alembic",
+    "psycopg",
+    "httpx",
+    "opentelemetry",
+    "openai",
+    "anthropic",
+    "langchain",
+    "langgraph",
+    "langfuse",
+    "specflow.agent_execution.application",
+    "specflow.agent_execution.adapters",
+    "specflow.workflow",
+    "specflow.specification",
+    "specflow.github_integration",
+    "specflow.event_delivery",
+    "specflow.bootstrap",
+]
+
+[[tool.importlinter.contracts]]
+id = "agent-execution-application-ignores-adapters"
+name = "L'application agent_execution ne dépend ni des adaptateurs, ni d'autres contextes, ni du bootstrap"
+type = "forbidden"
+source_modules = ["specflow.agent_execution.application"]
+forbidden_modules = [
+    "fastapi",
+    "starlette",
+    "sqlalchemy",
+    "alembic",
+    "psycopg",
+    "httpx",
+    "opentelemetry",
+    "openai",
+    "anthropic",
+    "langchain",
+    "langgraph",
+    "langfuse",
+    "specflow.agent_execution.adapters",
+    "specflow.workflow",
+    "specflow.specification",
+    "specflow.github_integration",
+    "specflow.event_delivery",
+    "specflow.bootstrap",
+]
+
+[[tool.importlinter.contracts]]
+id = "agent-execution-adapters-ignore-bootstrap"
+name = "Les adaptateurs agent_execution ne dépendent ni du bootstrap, ni d'autres contextes, ni de la persistance"
+type = "forbidden"
+source_modules = ["specflow.agent_execution.adapters"]
+forbidden_modules = [
+    "fastapi",
+    "starlette",
+    "sqlalchemy",
+    "alembic",
+    "psycopg",
+    "httpx",
+    "jsonschema",
+    "opentelemetry",
+    "openai",
+    "anthropic",
+    "langchain",
+    "langgraph",
+    "langfuse",
+    "specflow.workflow",
+    "specflow.specification",
+    "specflow.github_integration",
+    "specflow.event_delivery",
+    "specflow.bootstrap",
+]
+
+[[tool.importlinter.contracts]]
+id = "agent-execution-layers"
+name = "Couches hexagonales du module agent_execution"
+type = "layers"
+layers = [
+    "specflow.agent_execution.adapters",
+    "specflow.agent_execution.application",
+    "specflow.agent_execution.domain",
 ]

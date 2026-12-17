@@ -3,6 +3,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
+from typing import Any
 from uuid import UUID, uuid4
 
 from .errors import InvalidTransitionError, InvalidValueError, StepLeaseLostError, WorkflowNotFoundError
@@ -295,6 +296,7 @@ class WorkflowRun:
     policy_version: str | None = None
     risk_level: str | None = None
     iteration_counts: dict[str, int] = field(default_factory=dict)
+    feedback: dict[str, Any] | None = None
     limits: WorkflowLimits = field(default_factory=WorkflowLimits)
     terminal_reason: str | None = None
     escalation_reason: str | None = None
@@ -350,6 +352,18 @@ class WorkflowRun:
             limits=limits,
             steps=[],
         )
+
+    def record_correction(self, now: datetime) -> int:
+        ensure_aware(now, "now")
+        count = int(self.iteration_counts.get("correction", 0)) + 1
+        self.iteration_counts["correction"] = count
+        self.updated_at = now
+        return count
+
+    def set_feedback(self, feedback: dict[str, Any] | None, now: datetime) -> None:
+        ensure_aware(now, "now")
+        self.feedback = feedback
+        self.updated_at = now
 
     def _bump(self, now: datetime) -> None:
         ensure_aware(now, "now")

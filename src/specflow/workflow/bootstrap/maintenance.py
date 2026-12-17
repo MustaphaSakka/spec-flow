@@ -57,6 +57,7 @@ class MaintenanceCycleStats:
     reconciliation_ran: bool = False
     reconciliation_alerts: int = 0
     blocked_workflows: int = 0
+    simulated_approvals: int = 0
     errors: int = 0
 
 
@@ -79,6 +80,7 @@ class MaintenanceRunner:
         metrics: InMemoryMetricsCollector,
         config: MaintenanceConfig | None = None,
         monotonic: Callable[[], float] = time.monotonic,
+        simulated_approvals: Callable[[], int] | None = None,
     ) -> None:
         self._relay = relay
         self._inbox_worker = inbox_worker
@@ -89,6 +91,7 @@ class MaintenanceRunner:
         self._metrics = metrics
         self._config = config or MaintenanceConfig()
         self._monotonic = monotonic
+        self._simulated_approvals = simulated_approvals
         self._cycle_lock = threading.Lock()
         self._state_lock = threading.Lock()
         self._stop_event = threading.Event()
@@ -201,6 +204,8 @@ class MaintenanceRunner:
             self._last_recovery = monotonic_now
         self._run_operation(stats, "inbox_consume", lambda: self._run_inbox(stats))
         self._run_operation(stats, "step_consume", lambda: self._run_steps(stats))
+        if self._simulated_approvals is not None:
+            self._run_operation(stats, "simulated_approvals", lambda: self._run_simulated_approvals(stats))
         if reconciliation_due:
             stats.reconciliation_ran = True
             self._run_operation(
@@ -215,6 +220,7 @@ class MaintenanceRunner:
             inbox_processed=stats.inbox_processed,
             step_leases_recovered=stats.step_leases_recovered,
             steps_processed=stats.steps_processed,
+            simulated_approvals=stats.simulated_approvals,
             recovery_ran=stats.recovery_ran,
             reconciliation_ran=stats.reconciliation_ran,
             reconciliation_alerts=stats.reconciliation_alerts,
@@ -254,6 +260,10 @@ class MaintenanceRunner:
             if not self._step_service.run_once():
                 break
             stats.steps_processed += 1
+
+    def _run_simulated_approvals(self, stats: MaintenanceCycleStats) -> None:
+        if self._simulated_approvals is not None:
+            stats.simulated_approvals = int(self._simulated_approvals())
 
     def _run_reconciliation(self, stats: MaintenanceCycleStats, now: datetime) -> None:
         report = self._maintenance.reconcile(
