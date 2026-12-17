@@ -2,7 +2,7 @@
 
 **Plateforme multi-agent de développement logiciel pilotée par les spécifications (Spec-Driven Development), de la GitHub Issue à la Pull Request.**
 
-> Statut : **M0 — validé et archivé ; M1 — implémenté** (archivage OpenSpec en attente de revue) ; **M2 — Production SDD Engine : implémenté** (revue et archivage OpenSpec en attente) ; **M3 — Workflow Orchestration & Human Approval : cadrage finalisé** (validation explicite en attente, aucun code). Aucun orchestrateur, agent ni appel LLM n'est implémenté.
+> Statut : **M0 — validé et archivé ; M1 — implémenté** (archivage OpenSpec en attente de revue) ; **M2 — Production SDD Engine : implémenté** (revue et archivage OpenSpec en attente) ; **M3 — Workflow Orchestration & Human Approval : M3.1 implémenté et testé** (Event Delivery + Workflow Orchestrator), **M3.2 non démarré** (Human Approval réel, `ExpireApprovalBinding`, ponts SDD). Aucun agent, appel LLM ni exécution de code/PR n'est implémenté.
 
 ## Vision
 
@@ -141,3 +141,13 @@ Limites assumées : `Human Approval` n'est pas implémenté (port + adaptateur e
 La proposition `openspec/changes/m3-workflow-orchestration-human-approval/` définit : la consommation fiable des outbox M1/M2/M3 (at-least-once, inbox transactionnelle, leases/fencing, retry backoff+jitter, DLQ, recovery, reconciliation), le Workflow Orchestrator déterministe (intake `WorkflowRequested.v1`, unicité active par Issue, machine à états M0, étapes/leases/timeouts, relance manuelle, outbox/audit) et Human Approval autonome (demandes typées artefact/porte de workflow, décisions humaines authentifiées/autorisées, expiration, révocation, politiques/identité par ports, intégration `ApprovalGateway`/pont SDD sans modification M2). Livraison recommandée en deux incréments M3.1 (Event Delivery + Orchestrator, indépendant de Human Approval réel) et M3.2 (Human Approval + intégration, dépendant explicitement de la livraison d'ADR-0024) dans un seul changement OpenSpec. OQ-06 (rétention) reste une décision préalable à la production, sans durée fixée et avec interdiction de toute purge automatique avant politique validée.
 
 Documents : [`docs/architecture/event-delivery.md`](docs/architecture/event-delivery.md), [`workflow-orchestrator.md`](docs/architecture/workflow-orchestrator.md), [`human-approval.md`](docs/architecture/human-approval.md), ADR-0020 à ADR-0024 (ADR-0024 accepté comme exception additive M2), [`docs/roadmap.md`](docs/roadmap.md). **Aucune implémentation, migration, endpoint ou worker n'est inclus dans M3 ; validation M3 requise avant tout développement.**
+
+## M3 — Workflow Orchestration & Human Approval (implémentation M3.1)
+
+M3.1 implémenté dans `src/specflow/event_delivery/` et `src/specflow/workflow/` avec la migration unique `0003_m3_1_eventing_workflow` (schémas `eventing` et `workflow`) :
+
+- **Event Delivery** : relais outbox M1/M2 → inbox par consommateur en transaction partagée, enveloppe normalisée, `FOR UPDATE SKIP LOCKED`, leases/fencing `lease_epoch`, retry borné backoff+jitter, DLQ, rejeu opérateur audité/idempotent, recovery des leases expirés, réconciliation/alertes, logs JSON expurgés et métriques.
+- **Workflow Orchestrator** : machine à états déterministe (17 états), `WorkflowRun`/`WorkflowStep`/`StepAttempt`, intake `WorkflowRequested.v1` idempotent avec création de scope via le port M2 réel, unicité active par Issue (index partiel), réactions aux événements M2/E3 avec cache `artifact_scope_index` (1 lecture SDD par artefact), événements `Approval*` synthétiques de test, étapes/leases/timeouts/retries/escalade, commandes `CancelWorkflow`/`RerunWorkflow`/reprise/abandon idempotentes et autorisées, outbox workflow versionnée et historique de transitions.
+- **Tests** : unitaires + intégration PostgreSQL/Testcontainers couvrant rollback/crash, leases expirés/fencing, DLQ/rejeu, concurrence, reprise, limites et intégration M2 réelle via `InMemoryApprovalGateway`.
+
+M3.1 n'implémente ni `human_approval`, ni `ExpireApprovalBinding`, ni aucun agent/LLM/PR ; aucune purge automatique n'est activée (OQ-06). Les traces OpenTelemetry ne sont pas instrumentées en M3.1 (logs structurés corrélés et métriques fournis).

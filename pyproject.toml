@@ -178,3 +178,120 @@ layers = [
     "specflow.specification.application",
     "specflow.specification.domain",
 ]
+
+[[tool.importlinter.contracts]]
+id = "event-delivery-application-ignores-adapters"
+name = "L'application event_delivery ne dépend ni des adaptateurs, ni du workflow, ni du bootstrap"
+type = "forbidden"
+source_modules = ["specflow.event_delivery.application"]
+forbidden_modules = [
+    "fastapi",
+    "starlette",
+    "pydantic",
+    "pydantic_settings",
+    "sqlalchemy",
+    "alembic",
+    "psycopg",
+    "httpx",
+    "specflow.event_delivery.adapters",
+    "specflow.workflow",
+    "specflow.github_integration",
+    "specflow.specification",
+    "specflow.bootstrap",
+]
+
+[[tool.importlinter.contracts]]
+id = "event-delivery-adapters-ignore-bootstrap"
+name = "Les adaptateurs event_delivery ne dépendent ni du bootstrap, ni du workflow"
+type = "forbidden"
+source_modules = ["specflow.event_delivery.adapters"]
+forbidden_modules = [
+    "specflow.bootstrap",
+    "specflow.workflow",
+]
+
+[[tool.importlinter.contracts]]
+id = "workflow-domain-is-pure"
+name = "Le domaine workflow ne dépend d'aucun framework, ni des couches externes"
+type = "forbidden"
+source_modules = ["specflow.workflow.domain"]
+forbidden_modules = [
+    "fastapi",
+    "starlette",
+    "pydantic",
+    "pydantic_settings",
+    "sqlalchemy",
+    "alembic",
+    "psycopg",
+    "httpx",
+    "jsonschema",
+    "github",
+    "openai",
+    "anthropic",
+    "langchain",
+    "langgraph",
+    "openspec",
+    "specflow.workflow.application",
+    "specflow.workflow.adapters",
+    "specflow.workflow.bootstrap",
+    "specflow.event_delivery",
+    "specflow.github_integration",
+    "specflow.specification",
+    "specflow.bootstrap",
+]
+
+[[tool.importlinter.contracts]]
+id = "workflow-application-ignores-adapters"
+name = "L'application workflow ne dépend ni des adaptateurs, ni du bootstrap, ni d'autres contextes"
+type = "forbidden"
+source_modules = ["specflow.workflow.application"]
+forbidden_modules = [
+    "fastapi",
+    "starlette",
+    "sqlalchemy",
+    "alembic",
+    "psycopg",
+    "httpx",
+    "jsonschema",
+    "github",
+    "openai",
+    "anthropic",
+    "langchain",
+    "langgraph",
+    "specflow.workflow.adapters",
+    "specflow.workflow.bootstrap",
+    "specflow.event_delivery.adapters",
+    "specflow.github_integration",
+    "specflow.specification",
+    "specflow.bootstrap",
+]
+
+[[tool.importlinter.contracts]]
+id = "workflow-adapters-ignore-bootstrap"
+name = "Les adaptateurs workflow ne dépendent ni du bootstrap, ni de la persistance M1/M2"
+type = "forbidden"
+source_modules = ["specflow.workflow.adapters"]
+forbidden_modules = [
+    "fastapi",
+    "starlette",
+    "httpx",
+    "openai",
+    "anthropic",
+    "langchain",
+    "langgraph",
+    "specflow.bootstrap",
+    "specflow.workflow.bootstrap",
+    "specflow.github_integration",
+    "specflow.specification.adapters",
+    "specflow.specification.bootstrap",
+]
+
+[[tool.importlinter.contracts]]
+id = "workflow-layers"
+name = "Couches hexagonales du module workflow"
+type = "layers"
+layers = [
+    "specflow.workflow.adapters",
+    "specflow.workflow.application",
+    "specflow.workflow.domain",
+]

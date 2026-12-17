@@ -145,7 +145,7 @@ sequenceDiagram
 
 ## 8. Observabilité
 
-Logs structurés (`event_id`, `source_module`, `event_type`, `consumer`, `attempt`, `lease_owner`, `correlation_id`, `outcome`), spans OpenTelemetry (`event.relay`, `event.inbox.claim`, `event.consume`), métriques (`outbox_unpublished_count`, `oldest_unpublished_age_seconds`, `inbox_pending_count`, `inbox_processing_oldest_age`, `inbox_retries_total`, `inbox_dead_letters_total`, `lease_expired_total`) et alertes sur seuils (outbox en retard, DLQ, inbox bloquée). Aucun secret ni payload sensible journalisé.
+Logs structurés (`event_id`, `source_module`, `event_type`, `consumer`, `attempt`, `lease_owner`, `correlation_id`, `outcome`), métriques (`outbox_unpublished_count`, `oldest_unpublished_age_seconds`, `inbox_pending_count`, `inbox_processing_expired_leases`, `inbox_retries_total`, `inbox_dead_letters_total`, `workflow_step_leases_recovered_total`, `workflows_duration_exceeded_total`) et alertes sur seuils (outbox en retard, DLQ, inbox bloquée). Aucun secret ni payload sensible journalisé. **M3.1** émet les logs JSON expurgés et les métriques/alertes ; les spans OpenTelemetry (`event.relay`, `event.inbox.claim`, `event.consume`) ne sont pas instrumentés dans cet incrément (dépendance OTel non incluse ; corrélation portée par les logs et métriques).
 
 ## 9. Rétention et exploitation (OQ-06 — décision préalable à la production)
 

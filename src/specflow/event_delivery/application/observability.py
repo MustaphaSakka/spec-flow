@@ -1,0 +1,19 @@
+from __future__ import annotations
+
+from typing import Protocol
+
+
+class DeliveryLogger(Protocol):
+    def info(self, event: str, **fields: object) -> None: ...
+
+    def warning(self, event: str, **fields: object) -> None: ...
+
+    def error(self, event: str, **fields: object) -> None: ...
+
+
+class DeliveryMetrics(Protocol):
+    def increment(self, name: str, value: int = 1) -> None: ...
+
+    def observe_seconds(self, name: str, seconds: float) -> None: ...
+
+    def set_gauge(self, name: str, value: float) -> None: ...
