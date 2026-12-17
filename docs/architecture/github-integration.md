@@ -340,17 +340,17 @@ Aucune colonne ne contient de payload brut, de signature ou de secret. Les donn�
 
 | Situation | Mécanisme | Effet observé |
 |---|---|---|
-| Même `X-GitHub-Delivery` rejoué | PK `webhook_deliveries.delivery_id` | `202 duplicate`, aucun nouvel effet |
-| Deux livraisons simultanées identiques | Contrainte PK + gestion de conflit | Une seule traite, l'autre renvoie `duplicate` |
-| Deux livraisons déclenchantes distinctes pour la même Issue | Unique `(repository_id, issue_number)` + clé `github:issue:{repo_id}:{issue_number}` | Un seul intake/outbox ; l'autre `202 duplicate` |
-| Course concurrente sur la même Issue | Contrainte unique PostgreSQL ; le perdant capture la violation et enregistre `DUPLICATE_ISSUE` | Aucun `500`, un seul `WorkflowRequested` |
+| Même `X-GitHub-Delivery` rejoué | Verrou consultatif transactionnel PostgreSQL par `delivery_id` (`pg_advisory_xact_lock`) + PK `webhook_deliveries.delivery_id` | `202 duplicate`, aucun nouvel effet |
+| Deux livraisons simultanées identiques | Verrou consultatif transactionnel + contrainte PK | Une seule traite, l'autre renvoie `duplicate` |
+| Deux livraisons déclenchantes distinctes pour la même Issue | Unique `(repository_id, issue_number)` + clé `github:issue:{repo_id}:{issue_number}` ; insertion `ON CONFLICT DO NOTHING` | Un seul intake/outbox ; l'autre `202 duplicate` |
+| Course concurrente sur la même Issue | Contrainte unique PostgreSQL ; le perdant observe le conflit, relit l'intake existant et enregistre `DUPLICATE_ISSUE` | Aucun `500`, un seul `WorkflowRequested` |
 | Échec outbox après intake | Transaction unique + rollback | Aucune écriture partielle, `500` |
 
 ## 8. Erreurs, journalisation, configuration
 
 - Journalisation JSON corrélée : `event`, `delivery_id`, `repository_id`, `issue_number`, `intake_id`, `outcome`, `reason_code`, `duration_ms`, `trace_id`, `correlation_id`. Interdits : secret, signature, corps brut, titre/corps d'Issue.
-- Raisons normalisées (`reason_code`) : `invalid_signature`, `malformed_payload`, `unsupported_event`, `unsupported_action`, `repository_not_allowed`, `installation_mismatch`, `issue_not_open`, `activation_label_absent`, `duplicate_delivery`, `duplicate_issue`.
-- Configuration (`pydantic-settings`) : `DATABASE_URL`, `GITHUB_WEBHOOK_SECRET` (obligatoire), `GITHUB_WEBHOOK_SECRET_PREVIOUS` (optionnel), `GITHUB_APP_ID` (optionnel mais comparé si présent), `WEBHOOK_MAX_BODY_BYTES` (défaut 1 048 576). Échec au démarrage si le secret courant manque.
+- Raisons normalisées (`reason_code`) : `invalid_signature`, `malformed_payload`, `unsupported_event`, `unsupported_action`, `repository_not_allowed`, `repository_mismatch`, `installation_mismatch`, `application_mismatch`, `issue_not_open`, `activation_label_absent`, `duplicate_delivery`, `duplicate_issue`.
+- Configuration (`pydantic-settings`) : `DATABASE_URL`, `GITHUB_WEBHOOK_SECRET` (obligatoire), `GITHUB_WEBHOOK_SECRET_PREVIOUS` (optionnel), `GITHUB_APP_ID` (optionnel mais comparé si présent), `WEBHOOK_MAX_BODY_BYTES` (défaut 1 048 576). Échec au démarrage si le secret courant manque. Le seed du registre est fourni par `specflow.bootstrap.seed_repositories` à partir de `GITHUB_REPOSITORIES_JSON` (upsert idempotent, sans API d'administration).
 - Vérification d'intégrité des signatures avec `hmac.compare_digest` ; le secret n'apparaît jamais en clair dans les erreurs.
 
 ## 9. Stratégie de tests
@@ -366,7 +366,25 @@ Aucune colonne ne contient de payload brut, de signature ou de secret. Les donn�
 | Contrat | `WorkflowRequested.v1` | sérialisation, champs requis, `schemaVersion`, `untrusted`, absence de secret |
 | Architecture | import-linter + AST | domaine sans FastAPI/Pydantic/SQLAlchemy/GitHub ; application sans adaptateurs ; adaptateurs sans accès croisé ; seul bootstrap importe les implémentations |
 
-Les scénarios de `openspec/changes/m1-github-integration/specs/github-integration/spec.md` sont la référence d'acceptation ; chaque scénario doit être relié à au moins un test (tâche 6.4).
+Les scénarios de `openspec/changes/m1-github-integration/specs/github-integration/spec.md` sont la référence d'acceptation. Traçabilité exigence → tests :
+
+| Exigence | Tests principaux |
+|---|---|
+| Réception avec corps brut | `tests/unit/github_integration/http/test_router.py::test_valid_webhook_returns_202_accepted`, `::test_body_too_large_returns_413`, `::test_unsupported_content_type_returns_415` |
+| Signature HMAC / rotation | `tests/unit/github_integration/adapters/test_hmac.py` (tous), `::test_use_case.py::test_invalid_signature_stops_before_decoder_and_persistence` |
+| Validation en-têtes/payload | `tests/unit/github_integration/adapters/test_decoder.py`, `::test_router.py::test_malformed_payload_returns_400`, `::test_missing_event_or_delivery_headers_return_400` |
+| Détection événements pertinents | `::test_decoder.py::test_non_issue_event_is_decoded_without_payload_parsing`, `::test_use_case.py::test_non_issue_event_is_ignored_and_persisted`, `::test_non_triggering_action_is_ignored` |
+| Dépôt/installation autorisés | `::test_use_case.py::test_unauthorized_repository_or_installation_is_rejected`, `::test_app_id_mismatch_is_rejected_and_match_is_accepted`, `tests/integration/test_postgres_github_integration.py::test_unauthorized_repository_is_recorded_as_rejected_without_intake`, `::test_inactive_repository_is_rejected` |
+| Activation opt-in par label | `tests/unit/github_integration/domain/test_activation.py` (tous), `::test_use_case.py::test_missing_activation_label_is_ignored`, `::test_closed_issue_is_ignored`, `::test_custom_label_repository_activation` |
+| Normalisation / contenu non fiable | `tests/unit/github_integration/domain/test_value_objects.py`, `::test_decoder.py::test_unknown_fields_are_ignored_and_hostile_content_is_preserved_as_data`, `tests/integration/...::test_accepted_webhook_persists_delivery_intake_and_outbox` |
+| Idempotence livraisons | `::test_use_case.py::test_duplicate_delivery_returns_same_result_without_second_effects`, `::test_replayed_ignored_delivery_returns_ignored_result`, `tests/integration/...::test_duplicate_delivery_is_idempotent`, `::test_concurrent_identical_deliveries_yield_single_record` |
+| Unicité par Issue / concurrence | `::test_use_case.py::test_second_triggering_delivery_for_same_issue_is_duplicate_issue`, `tests/integration/...::test_second_delivery_for_same_issue_is_duplicate_issue`, `::test_concurrent_distinct_deliveries_for_same_issue_yield_single_intake_and_outbox` |
+| Persistance transactionnelle / outbox | `::test_use_case.py::test_outbox_failure_rolls_back_and_logs_error`, `::test_commit_failure_rolls_back_and_propagates`, `tests/integration/...::test_outbox_failure_rolls_back_delivery_and_intake`, `::test_migrations_apply_downgrade_and_reapply_on_blank_database` |
+| Contrat `WorkflowRequested.v1` | `tests/unit/github_integration/domain/test_workflow_requested_contract.py` (tous), `tests/integration/...::test_accepted_webhook_persists_delivery_intake_and_outbox` |
+| Journalisation expurgée | `tests/unit/github_integration/adapters/test_logger.py`, `::test_use_case.py::test_real_json_logger_never_logs_secret_body_or_title`, `::test_real_json_logger_does_not_log_invalid_signature_or_body` |
+| Erreurs et codes HTTP | `tests/unit/github_integration/http/test_router.py` (tous), `tests/integration/...::test_http_boundary_with_testclient_and_real_postgres` |
+| Configuration / secrets | `tests/unit/bootstrap/test_config.py` (tous) |
+| Frontières architecturales | `tests/architecture/test_boundaries.py`, `import-linter` (4 contrats) |
 
 ## 10. Intégration future M2
 

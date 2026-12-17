@@ -77,6 +77,9 @@ Les corps de réponse sont génériques et ne divulguent ni secret ni détail in
 | `GITHUB_WEBHOOK_SECRET_PREVIOUS` | Non | Secret précédent pendant une rotation |
 | `GITHUB_APP_ID` | Non (recommandé) | Identifiant de l'App ; comparé à l'en-tête cible s'il est fourni |
 | `WEBHOOK_MAX_BODY_BYTES` | Non | Limite de corps, défaut 1 048 576 octets |
+| `GITHUB_REPOSITORIES_JSON` | Non (seed) | Liste JSON des dépôts autorisés consommée par le seed (`python -m specflow.bootstrap.seed_repositories`) ; sans API d'administration en M1 |
+
+Format du seed (`GITHUB_REPOSITORIES_JSON`) : tableau d'objets `{repository_id, installation_id, full_name, default_branch?, activation_label?, active?, policy_version?}`. L'upsert est idempotent par `repository_id` et alimente `github_integration.registered_repositories`.
 
 Les secrets doivent être injectés par le gestionnaire de secrets ou l'environnement de déploiement, jamais présents dans le dépôt, les logs, l'outbox ou les réponses.
 

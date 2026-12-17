@@ -2,7 +2,7 @@
 
 **Plateforme multi-agent de développement logiciel pilotée par les spécifications (Spec-Driven Development), de la GitHub Issue à la Pull Request.**
 
-> Statut : **M0 — Cadrage architectural validé ; M1 — proposition en revue**. Ce dépôt contient le socle documentaire, les décisions d'architecture et les spécifications de capacités. Aucun agent, orchestrateur, endpoint ou code d'application n'est implémenté à ce stade. L'implémentation M1 ne démarre qu'après validation explicite de sa proposition OpenSpec.
+> Statut : **M0 — Cadrage architectural validé ; M1 — Intégration GitHub implémentée** (en attente de revue et d'archivage OpenSpec). Les agents, l'orchestrateur et les fonctionnalités M2+ ne sont pas implémentés.
 
 ## Vision
 
@@ -107,6 +107,13 @@ Workflow : toute évolution ultérieure passe par une proposition OpenSpec (`pro
 
 Les hypothèses et décisions ouvertes sont listées dans [`docs/architecture/open-questions.md`](docs/architecture/open-questions.md) (runtime de sandbox, fournisseurs LLM et résidence des données, authentification des approbateurs, stockage objet, seuils de risque par défaut, plateforme d'évaluation). OQ-08, OQ-09 et OQ-13 sont tranchées en M1 (ADR-0013, ADR-0014) ; OQ-15 (ré-exécution après workflow terminé) et OQ-16 (configuration du registre des dépôts) restent ouvertes. Aucune ne bloque la validation de M0 ; elles devront être tranchées avant les phases concernées.
 
-## M1 — Intégration GitHub (proposition)
+## M1 — Intégration GitHub
 
-La proposition OpenSpec `openspec/changes/m1-github-integration/` et la documentation associée (`docs/architecture/github-integration.md`, `docs/integrations/github-app.md`, ADR-0012 à 0014) sont prêtes pour revue. **Aucun code n'est implémenté** : l'implémentation commence après validation explicite de la proposition.
+Implémenté conformément à `openspec/changes/m1-github-integration/` :
+
+- Module hexagonal `github_integration` (domaine pur, application, adaptateurs, bootstrap) et endpoint `POST /webhooks/github`.
+- Vérification HMAC SHA-256 sur corps brut (rotation de secret), validation Pydantic stricte, activation opt-in par label, registre de dépôts autorisés.
+- Idempotence livraison/Issue (contraintes uniques PostgreSQL + verrou consultatif par `delivery_id`), persistance transactionnelle livraison + intake + outbox, contrat `WorkflowRequested.v1`.
+- Migrations Alembic (`github_integration`), tests unitaires, HTTP, architecture et intégration PostgreSQL (Testcontainers). Aucun orchestrateur, agent, LLM, dispatcheur d'outbox ni Pull Request.
+
+Commandes de contrôle : `uv run pytest`, `uv run ruff check src tests migrations`, `uv run mypy src`, `uv run lint-imports`, `openspec validate m1-github-integration --strict`.
