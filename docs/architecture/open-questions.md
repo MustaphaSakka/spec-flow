@@ -1,0 +1,59 @@
+# Hypothèses et questions ouvertes
+
+Ce document distingue les **hypothèses prises en M0** (raisonnables, révisables) des **décisions ouvertes** à arbitrer avant les phases concernées. Aucune question ouverte ne remet en cause le découpage en modules, les specs ou la machine à états ; elles concernent des choix d'implémentation, d'exploitation ou des seuils.
+
+## 1. Hypothèses M0
+
+| ID | Hypothèse | Impact si invalidée |
+|---|---|---|
+| H-01 | Le volume initial est de l'ordre de quelques workflows simultanés par dépôt, pas des milliers. | Une montée en charge extrême nécessiterait des workers dédiés et éventuellement un bus ; le port `EventPublisher` le permet. |
+| H-02 | Un seul déploiement logique (une organisation ou un périmètre) en v0, sans isolation multi-tenant forte. | Multi-tenant → séparation des données, des politiques et des secrets à revoir. |
+| H-03 | Les approbateurs sont authentifiés par un fournisseur externe (OIDC ou GitHub) et autorisés par configuration de dépôt. | Un modèle RBAC interne fin nécessiterait un module Identity dédié. |
+| H-04 | Le stockage objet S3-compatible (ou système de fichiers en développement) est disponible. | Une alternative conserverait le même port `ContentStore`. |
+| H-05 | Le dépôt cible fournit une suite de tests exécutable dans un conteneur ; sinon la qualité se limite aux contrôles disponibles. | Des dépôts sans tests exigeraient une politique de tests générés et une approbation renforcée. |
+| H-06 | Les fournisseurs LLM supportent des sorties structurées (JSON schema / tool calling) ou sont encapsulés par l'adaptateur. | Un fournisseur sans sorties structurées imposerait un parseur/validateur renforcé et plus de retries. |
+| H-07 | La plateforme dispose d'un runtime de bac à sable (conteneurs ou plus fort) et peut créer des environnements éphémères. | Sinon l'exécution de tests serait reportée ou externalisée en CI. |
+| H-08 | Un humain fusionne la PR sur GitHub ; SpecFlow n'a aucun droit de fusion. | Inchangé par mission (exigence non négociable). |
+| H-09 | Les artefacts sont en français par défaut (`locale` configurable par politique). | Impact limité aux prompts et validations linguistiques. |
+| H-10 | L'OpenSpec installé (schéma `spec-driven`) est la référence de spécification de SpecFlow lui-même. | Un autre outillage SDD serait remplacé uniquement au niveau processus. |
+
+## 2. Points restant à arbitrer
+
+| ID | Question | Options / recommandation | À trancher avant | Impact |
+|---|---|---|---|---|
+| **OQ-01** | Quel runtime d'isolation pour le bac à sable ? | Conteneurs durcis (recommandation v0 : non-root, read-only, réseau restreint, cgroups) vs **gVisor** (recommandé pour la cible si disponible) vs microVM (Firecracker). | M2/M3 (avant exécution de code) | Sécurité (évasion), performance, coût opérationnel |
+| **OQ-02** | Quels fournisseurs LLM sont autorisés, avec quelles classifications de données et quelle résidence ? | Liste par classification ; recommandation : port `LlmGateway`, fournisseurs approuvés par politique, aucun contenu secret dans les prompts. | M1 (avant premiers agents) | Conformité, coût, disponibilité |
+| **OQ-03** | Choix du stockage objet en production (S3, GCS, MinIO…) et chiffrement au repos. | Signer un `ContentStorePort` ; `minio`/S3-compatible recommandé pour la portabilité. | M1 | Exploitation, coût |
+| **OQ-04** | Authentification des approbateurs : GitHub OAuth/App user-to-server, OIDC d'entreprise (recommandé si existant), ou IdP externe ? | OIDC d'entreprise recommandé ; GitHub comme option. | M2 | Sécurité, UX, effort |
+| **OQ-05** | Seuils par défaut de classification de risque et politique d'approbation (taille maximale, chemins sensibles, gates par défaut, `four-eyes`). | Proposer un profil « conservateur » initial : porte `PR` obligatoire pour MEDIUM+, `SPEC`/`PLAN` si ambiguïté/rupture, `four-eyes` pour HIGH/CRITICAL. | M1 | Gouvernance, friction |
+| **OQ-06** | Durées de rétention (artefacts, logs, traces, audit, workspaces) et exigences de conformité éventuelles. | Audit long (ex. 1 an+, à confirmer) ; logs applicatifs et traces plus courts ; workspaces détruits rapidement. | M1 | Coût de stockage, conformité |
+| **OQ-07** | Plateforme d'évaluation : Langfuse seul, jeu d'évaluation maison versionné, ou combine ? | Jeux de référence versionnés dans le dépôt + Langfuse pour l'observabilité/online scores. | M4 (avant mise en prod des agents) | Qualité, coût |
+| **OQ-08** | Politique de concurrence par Issue (un seul workflow actif par Issue ? plusieurs ?) et par dépôt. | Un seul workflow actif par Issue (unique partiel) ; parallélisme inter-Issues borné. | M1 | Concurrence, idempotence |
+| **OQ-09** | Type de déclenchement : toutes les Issues, labels dédiés, ou opt-in par mainteneur ? | Opt-in via label/config recommandé pour éviter les coûts involontaires. | M1 | Coût, UX |
+| **OQ-10** | Les tests ajoutés par le Testing Agent sont-ils committés sur la même branche que le code ? | Recommandation : oui, sur la branche du workflow, avec traçabilité. | M3 | Revue, workflow Git |
+| **OQ-11** | Sort des branches/PR en cas d'annulation ou d'échec après création de PR. | Laisser la PR/branche à l'humain (SpecFlow ne ferme pas) vs fermer automatiquement — recommandation : ne pas fermer, signaler. | M2 | Gouvernance, UX |
+| **OQ-12** | Choix du framework agentique : aucun en v0 (runtime maison léger) vs LangGraph/autre. | Recommandation : runtime léger sans framework (ADR-0004) ; réévaluer si la complexité des graphes d'agents augmente. | M1 | Maintenabilité |
+| **OQ-13** | Stratégie de packaging/migrations PostgreSQL (Alembic, etc.) et outillage CI (pytest, lint, type-check). | Alembic + Pytest + Ruff/mypy (ou équivalent) proposés ; decisions techniques à confirmer. | M1 | Dév/ops |
+| **OQ-14** | Langue des prompts et artefacts pour dépôts non francophones. | `locale` par dépôt/politique ; recommandation : anglais par défaut configurable. | M1 | Qualité des sorties |
+
+## 3. Décisions explicitement tranchées en M0 (rappel)
+
+- Monolithe modulaire hexagonal ; pas de microservices (ADR-0001).
+- Orchestrateur déterministe, agents non autonomes (ADR-0002).
+- PostgreSQL + outbox transactionnel, pas de broker en v0 (ADR-0003).
+- Pas de framework agentique imposé (ADR-0004).
+- Artefacts SDD immuables et versionnés, approbations liées au hash (ADR-0005, ADR-0006).
+- Approbations humaines conditionnelles par le risque ; fusion toujours humaine (ADR-0006).
+- Isolation d'exécution obligatoire pour le code/tests (ADR-0007).
+- GitHub App en moindre privilège, jamais de PAT par défaut, jamais de fusion (ADR-0008).
+- Observabilité OpenTelemetry + Langfuse optionnel derrière port (ADR-0009).
+- État courant + log d'événements, pas d'event sourcing complet (ADR-0010).
+- Prompts versionnés immuables et sorties structurées (ADR-0011).
+
+## 4. Conditions de sortie de M0
+
+M0 est considéré validé lorsque :
+1. La proposition OpenSpec `m0-architecture-cadrage` est revue et validée (`openspec validate --strict` OK).
+2. Les points OQ-01 à OQ-05 ont au moins une orientation retenue avant le démarrage de M1 (les autres peuvent être tranchés avant les phases concernées).
+3. Aucun code, agent, orchestrateur ou endpoint n'a été implémenté sans proposition OpenSpec dédiée.
+4. La validation explicite de M0 est donnée avant tout démarrage de M1.

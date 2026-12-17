@@ -1,0 +1,26 @@
+# Décisions architecturales (ADR)
+
+Chaque décision structurante est consignée dans un ADR : **contexte**, **décision**, **alternatives envisagées**, **conséquences**. Les ADR sont immuables une fois acceptées ; une révision crée un nouvel ADR qui remplace le précédent (`Superseded by`).
+
+## Index
+
+| ADR | Titre | Statut | Thèmes |
+|---|---|---|---|
+| [ADR-0001](0001-modular-monolith-hexagonal.md) | Monolithe modulaire en architecture hexagonale | Accepté | Architecture |
+| [ADR-0002](0002-orchestrateur-deterministe.md) | Orchestrateur déterministe propriétaire de l'état | Accepté | Orchestration, agents |
+| [ADR-0003](0003-postgresql-outbox.md) | PostgreSQL source de vérité et outbox transactionnel, sans broker en v0 | Accepté | Persistance, fiabilité |
+| [ADR-0004](0004-runtime-agents-leger.md) | Runtime d'agents léger, sans framework agentique imposé | Accepté | Agents |
+| [ADR-0005](0005-artefacts-sdd-immuables.md) | Artefacts SDD immuables, versionnés et traçables par hash | Accepté | SDD, données |
+| [ADR-0006](0006-approbations-humaines-conditionnelles.md) | Approbations humaines conditionnelles liées au risque et au hash | Accepté | Gouvernance, sécurité |
+| [ADR-0007](0007-sandbox-isolation.md) | Exécution de code et de tests en bac à sable isolé | Accepté | Sécurité |
+| [ADR-0008](0008-github-app.md) | GitHub App en moindre privilège, sans fusion automatique | Accepté | Sécurité, intégration |
+| [ADR-0009](0009-observabilite-otel-langfuse.md) | Observabilité OpenTelemetry avec Langfuse derrière un port | Accepté | Observabilité |
+| [ADR-0010](0010-etat-log-evenements.md) | État courant + log d'événements, sans event sourcing complet | Accepté | Persistance |
+| [ADR-0011](0011-prompts-versionnes-sorties-structurees.md) | Prompts versionnés immuables et sorties structurées validées | Accepté | Agents, qualité |
+
+## Conventions
+
+- Format : titre, statut, contexte, décision, alternatives, conséquences.
+- Numérotation séquentielle à quatre chiffres ; nom de fichier `NNNN-slug.md`.
+- Un ADR documente une décision, pas un choix d'implémentation local.
+- Toute proposition OpenSpec qui contredit un ADR doit le mentionner et proposer un ADR de remplacement.

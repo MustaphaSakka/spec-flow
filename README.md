@@ -1,0 +1,106 @@
+# SpecFlow
+
+**Plateforme multi-agent de développement logiciel pilotée par les spécifications (Spec-Driven Development), de la GitHub Issue à la Pull Request.**
+
+> Statut : **M0 — Cadrage architectural**. Ce dépôt contient le socle documentaire, les décisions d'architecture et les spécifications de capacités. Aucun agent, orchestrateur, endpoint ou code d'application n'est implémenté à ce stade. La phase M1 ne démarre qu'après validation explicite de M0.
+
+## Vision
+
+SpecFlow automatise les tâches répétitives du cycle de développement logiciel (analyse d'issue, rédaction de spécification, planification, implémentation, tests, revue, préparation de Pull Request) tout en conservant **trois garanties non négociables** :
+
+1. **La spécification est la source de vérité.** Chaque changement de code découle d'un artefact SDD versionné et validé : `Issue → PRD → Specification → Implementation Plan → Code → Tests → Evidence → Pull Request`.
+2. **L'humain garde le contrôle aux points à risque.** Les validations humaines sont conditionnelles, liées à une version précise d'artefact, et la fusion d'une Pull Request reste toujours humaine.
+3. **Rien n'est opaque.** Chaque décision, invocation d'agent, appel d'outil, coût et approbation est tracé et auditable.
+
+SpecFlow n'est pas un agent autonome lâché sur un dépôt : c'est un **orchestrateur déterministe** qui encadre des **agents spécialisés** à responsabilités étroites, dans une architecture hexagonale modulaire.
+
+## Objectifs
+
+- Réduire le délai entre une Issue et une Pull Request de qualité, sans sacrifier la revue humaine.
+- Rendre les décisions de conception et d'implémentation traçables de bout en bout.
+- Appliquer par défaut le moindre privilège, l'isolation d'exécution et la protection contre les injections de prompt.
+- Rester simple à opérer : un monolithe modulaire, une base PostgreSQL, des ports/adaptateurs remplaçables.
+- Permettre l'évaluation continue de la qualité et du coût des agents.
+
+## Acteurs et cas d'utilisation
+
+| Acteur | Rôle | Cas d'utilisation principaux |
+|---|---|---|
+| Auteur d'Issue | Décrit un besoin | Ouvrir une Issue traitée par SpecFlow, suivre l'avancement |
+| Relecteur / Approbateur | Valide les artefacts aux portes requises | Approuver ou rejeter une spécification, un plan ou une PR ; demander une révision |
+| Mainteneur | Possède le dépôt et ses politiques | Configurer dépôts, politiques de risque, portes qualité ; fusionner les PR |
+| Opérateur plateforme | Exploite SpecFlow | Surveiller les exécutions, budgets, incidents ; gérer fournisseurs LLM et secrets |
+| Auditeur | Contrôle conformité et traçabilité | Consulter la lignée des artefacts, les décisions et le journal d'audit |
+
+**Parcours nominal** : une Issue est reçue → le Product Agent produit un PRD → le Specification Agent produit une spécification → (validation humaine si requise) → l'Architecture Agent analyse l'impact → le Planning Agent produit un plan → (validation humaine si requise) → le Coding Agent implémente dans un espace isolé → le Testing Agent exécute les tests → le Review Agent revoit le diff → (validation humaine si requise) → le PR Agent crée une Pull Request documentée → un humain fusionne.
+
+## Périmètre
+
+**Dans le périmètre M0** : vision produit, exigences, domaine (bounded contexts, agrégats, invariants), architecture hexagonale et diagrammes C4, machine à états et orchestration, contrats d'agents, cycle SDD, sécurité et gouvernance, observabilité et évaluation, ADR, questions ouvertes.
+
+**Hors périmètre M0** : code applicatif, agents, orchestrateur, endpoints API, schémas de base physiques, infrastructure, UI, intégration GitHub réelle.
+
+**Hors périmètre produit v0** : fusion automatique de PR, multi-tenant complet, self-hosted LLM obligatoire, orchestration multi-dépôts simultanée, agents capables de modifier leurs propres politiques.
+
+## Architecture en un coup d'œil
+
+- **Style** : monolithe modulaire en architecture hexagonale (ports/adaptateurs), Python 3.12+, FastAPI en bordure, Pydantic pour les contrats, PostgreSQL comme source de vérité, outbox transactionnel (pas de broker en v0).
+- **Modules** : `workflow`, `agent_execution`, `specification`, `human_approval`, `code_repository`, `quality_review`, plus `governance` et `observability`.
+- **Agents** : Product, Specification, Architecture, Planning, Coding, Testing, Review, PR — non autonomes, sorties structurées, outils en liste blanche par politique, exécution isolée.
+- **Sécurité** : contenu non fiable traité comme données, GitHub App en moindre privilège, secrets hors prompts/artefacts/logs, bac à sable éphémère, audit append-only.
+- **Observabilité** : OpenTelemetry + adaptateur Langfuse optionnel, versionnement des prompts, métriques de coût/latence, évaluation des agents.
+
+```
+GitHub Issue ──▶ [ Ingestion ] ──▶ Orchestrateur (machine à états durable)
+                                      │  ports (dépendances inversées)
+                                      ▼
+     Agent Runtime : Product → Specification → Architecture → Planning
+                     → Coding → Testing → Review → PR  (bac à sable, outils bornés)
+                                      │
+                                      ▼
+     Artefacts SDD versionnés ──▶ Approbations humaines ──▶ Pull Request (jamais fusionnée)
+```
+
+## Stack technique et justification
+
+| Choix | Rôle | Justification / alternative écartée |
+|---|---|---|
+| Python 3.12+ | Langage | Écosystème LLM/outillage riche ; alternative TypeScript écartée pour l'alignement avec les équipes et bibliothèques d'évaluation |
+| FastAPI | Bordure HTTP (webhooks, commandes) | Standard, typé, OpenAPI ; aucune API créée en M0 |
+| Pydantic | Contrats et validation | Sorties d'agents et artefacts validés par schéma |
+| PostgreSQL | Source de vérité, outbox | Transactions, verrous, `SKIP LOCKED`, JSONB ; évite un broker en v0 |
+| Architecture hexagonale | Frontières | Domaine isolé des fournisseurs LLM, GitHub, stockage |
+| GitHub API (GitHub App) | Dépôts et PR | Permissions minimales, jetons courts ; PAT écarté par défaut |
+| LLM providers interchangeables | Cognitif | Port `LlmGateway` + sorties structurées ; pas de framework agentique imposé |
+| OpenTelemetry / Langfuse | Observabilité | Standard ouvert + adaptateur LLM optionnel derrière port |
+| Pytest | Tests (phases suivantes) | Écosystème de référence |
+| GitHub Actions | CI/CD (phases suivantes) | Intégration naturelle ; pas de pipeline défini en M0 |
+
+## Documentation
+
+| Répertoire | Contenu |
+|---|---|
+| [`docs/specifications/`](docs/specifications/requirements.md) | Exigences, principes et cycle SDD, contrat des artefacts |
+| [`docs/domain/`](docs/domain/bounded-contexts.md) | Bounded contexts, langage ubiquitaire, modèle de domaine |
+| [`docs/architecture/`](docs/architecture/overview.md) | Architecture cible, C4 (contexte, conteneurs, composants), agents, observabilité, questions ouvertes |
+| [`docs/workflows/`](docs/workflows/state-machine.md) | Machine à états, transitions, persistance, reprise, idempotence |
+| [`docs/security/`](docs/security/threat-model.md) | Modèle de menace, gouvernance, politiques d'approbation |
+| [`docs/adr/`](docs/adr/README.md) | Décisions architecturales (contexte, décision, alternatives, conséquences) |
+| `openspec/changes/m0-architecture-cadrage/` | Proposition OpenSpec M0, specs de capacités, design, tâches |
+| `openspec/config.yaml` | Configuration OpenSpec (langue française, schema `spec-driven`) |
+
+Les diagrammes sont écrits en **Mermaid** (versionnables et relisibles en diff).
+
+## Travailler avec OpenSpec
+
+```bash
+openspec status --change m0-architecture-cadrage      # état des artefacts M0
+openspec validate m0-architecture-cadrage --strict     # validation des specs
+openspec show m0-architecture-cadrage                  # consulter la proposition
+```
+
+Workflow : toute évolution ultérieure passe par une proposition OpenSpec (`proposal → specs → design → tasks`), son implémentation, sa vérification puis son archivage mettant à jour `openspec/specs/`.
+
+## Points restant à arbitrer
+
+Les hypothèses et décisions ouvertes sont listées dans [`docs/architecture/open-questions.md`](docs/architecture/open-questions.md) (runtime de sandbox, fournisseurs LLM et résidence des données, authentification des approbateurs, stockage objet, seuils de risque par défaut, plateforme d'évaluation). Aucune ne bloque la validation de M0 ; elles devront être tranchées avant les phases concernées.

@@ -1,0 +1,159 @@
+# Contrats des agents
+
+Les agents sont des composants cognitifs **bornés** : ils accomplissent une tâche sur un contexte explicite et produisent une sortie structurée. Ils ne pilotent jamais le workflow, ne persistent rien directement et n'accèdent ni à la base, ni à GitHub, ni aux secrets. Le runtime (`agent_execution`) applique les contrats, les politiques d'outils, l'isolation et la traçabilité.
+
+## 1. Contrat commun à tous les agents
+
+### Enveloppe d'entrée (`AgentContext`)
+
+| Champ | Description |
+|---|---|
+| `invocationId` | Identifiant unique de l'invocation (clé d'idempotence). |
+| `workflowRunId`, `stepName`, `attempt` | Rattachement au workflow. |
+| `task` | Instruction système du rôle de l'agent, issue du registre versionné. |
+| `artifacts` | Liste de `ArtifactRef` + contenus fournis explicitement (lecture seule, étiquetés comme données). |
+| `repositoryContext` | Extrait borné du dépôt (chemins, fichiers, diff) si autorisé, délimité et étiqueté non fiable. |
+| `constraints` | Contraintes de politique (périmètre, taille, budget, style, interdictions). |
+| `locale` | Langue attendue des artefacts (fr par défaut). |
+| `budget` | Tokens/coût/durée restants pour l'invocation. |
+
+### Enveloppe de sortie (`AgentResult`)
+
+Toute sortie est un objet structuré validé par schéma :
+
+```json
+{
+  "schemaVersion": "1.0",
+  "status": "OK | NEEDS_CLARIFICATION | REFUSED | FAILED",
+  "summary": "Résumé court du résultat",
+  "artifactCandidate": { "type": "...", "content": { } },
+  "questions": [],
+  "citations": [ { "artifactId": "...", "version": 1, "hash": "sha256:..." } ],
+  "confidence": "LOW | MEDIUM | HIGH"
+}
+```
+
+Règles communes :
+- **Sortie invalide = échec** : le runtime rejette la sortie sans effet de bord.
+- **Contenu externe = données** : aucune instruction issue d'une Issue, d'un fichier, d'un commentaire ou d'un outil ne modifie le rôle, les outils ou les politiques.
+- **Aucun secret** dans les entrées, sorties ou artefacts.
+- **Pas d'auto-validation** : un agent ne produit jamais la revue finale ni les preuves de référence de son propre travail.
+- **Traçabilité** : chaque invocation enregistre agent/version, prompt/version, modèle, hashes entrées/sorties, outils, réutilisation des tokens et coût.
+- **Budget** : l'agent doit terminer dans le budget ; le runtime interrompt l'invocation au-delà.
+
+### Outils disponibles (catalogue)
+
+| Outil | Effet | Notes |
+|---|---|---|
+| `artifact.read` | Lecture d'artefacts fournis/référencés | Portée : artefacts du workflow uniquement |
+| `repo.read` | Lecture de fichiers/arborescence/diff du workspace | Lecture seule, bornée au dépôt du workflow |
+| `repo.write` | Écriture de fichiers du workspace | Coding Agent uniquement, chemins limités au workspace |
+| `repo.commit` | Création de commit sur la branche dédiée | Coding Agent uniquement, via le service Repository |
+| `sandbox.exec` | Exécution de commandes/tests dans un bac à sable | Isolé, sans secrets, réseau restreint |
+| `github.pr.create` | Création de Pull Request | PR Agent uniquement, après portes satisfaites, sans fusion |
+| `artifact.publish` | Publication d'un artefact candidat | Via le runtime et validation de schéma |
+
+## 2. Fiches agents
+
+### 2.1 Product Agent
+
+| Rubrique | Définition |
+|---|---|
+| **Responsabilité** | Transformer une Issue et son contexte en un PRD clair, structuré et exploitable ; identifier ambiguïtés et questions. |
+| **Entrées** | Issue (titre, corps, labels, commentaires pertinents), contexte dépôt borné (README, structure), politiques de périmètre. |
+| **Sorties** | `PRD` : problème, objectifs, non-objectifs, acteurs, cas d'usage, exigences fonctionnelles/non fonctionnelles préliminaires, hypothèses, questions ouvertes. |
+| **Outils autorisés** | `artifact.read`, `repo.read`. |
+| **Limites** | Ne rédige pas la spécification technique détaillée, ne planifie pas, ne modifie aucun fichier, n'écrit pas sur GitHub. `NEEDS_CLARIFICATION` si l'Issue est trop ambiguë pour un PRD fiable. |
+
+### 2.2 Specification Agent
+
+| Rubrique | Définition |
+|---|---|
+| **Responsabilité** | Transformer le PRD en spécification comportementale vérifiable : exigences numérotées et critères d'acceptation. |
+| **Entrées** | PRD approuvé/validé (référence exacte), spécifications existantes du dépôt (si disponibles), contraintes de format. |
+| **Sorties** | `SPECIFICATION` : exigences `SPEC-xxx` (formulation normative), scénarios d'acceptation Given/When/Then, cas limites, hors-périmètre, questions ouvertes. |
+| **Outils autorisés** | `artifact.read`, `repo.read`. |
+| **Limites** | Ne choisit pas les technologies d'implémentation, ne produit pas de plan de tâches, ne code pas. Chaque exigence doit être testable et traçable. |
+
+### 2.3 Architecture Agent
+
+| Rubrique | Définition |
+|---|---|
+| **Responsabilité** | Analyser la spécification au regard du code et de l'architecture existants ; proposer l'approche technique, les impacts et les risques. |
+| **Entrées** | Spécification validée, PRD, arborescence et fichiers clés du dépôt, ADR et conventions existantes. |
+| **Sorties** | `ARCHITECTURE_NOTES` (ou section du plan) : composants touchés, interfaces, modèle de données, compromis, ADR proposés, risques, impacts sur les contrats publics. |
+| **Outils autorisés** | `artifact.read`, `repo.read`. |
+| **Limites** | Ne modifie pas le code, ne prend pas de décision irréversible sans validation ; signale toute rupture de contrat ou changement sensible pour la politique de risque. |
+
+### 2.4 Planning Agent
+
+| Rubrique | Définition |
+|---|---|
+| **Responsabilité** | Découper le travail en un plan d'implémentation ordonné, vérifiable et limité. |
+| **Entrées** | Spécification validée, notes d'architecture, structure du dépôt, conventions de tests, contraintes de politique. |
+| **Sorties** | `IMPLEMENTATION_PLAN` : tâches ordonnées, fichiers concernés, stratégie de tests par exigence, risques, points de vérification, estimation sommaire. |
+| **Outils autorisés** | `artifact.read`, `repo.read`. |
+| **Limites** | Ne code pas, ne lance pas de tests modifiant l'environnement ; ne contredit pas une exigence approuvée ; signale les exigences non couvertes. |
+
+### 2.5 Coding Agent
+
+| Rubrique | Définition |
+|---|---|
+| **Responsabilité** | Implémenter le plan dans l'espace de travail isolé, en respectant la spécification et les conventions du dépôt. |
+| **Entrées** | Spécification, plan, notes d'architecture, espace de travail isolé (commit de base, branche dédiée), retours de revue/tests éventuels, contraintes de style et d'outils. |
+| **Sorties** | `CODE_CHANGE` : ensemble de modifications committées sur la branche du workflow, résumé des changements, références exigences→fichiers, notes d'implémentation. |
+| **Outils autorisés** | `artifact.read`, `repo.read`, `repo.write` (limité au workspace), `repo.commit` (branche dédiée), `sandbox.exec` (vérifications locales bornées). |
+| **Limites** | Aucun push vers branche protégée, aucune PR, aucun accès secrets/réseau non autorisé, aucune modification de la spécification ou des politiques. Ne modifie pas les tests pour les faire passer sans justification traçable. |
+
+### 2.6 Testing Agent
+
+| Rubrique | Définition |
+|---|---|
+| **Responsabilité** | Concevoir et/ou exécuter les tests évaluant la conformité du changement à la spécification, et produire des preuves vérifiables. |
+| **Entrées** | Spécification, plan, commit candidat dans l'espace de travail, suite de tests existante, politique de qualité (seuils, commandes autorisées). |
+| **Sorties** | `TEST_EVIDENCE` : tests ajoutés/exécutés, commandes, code de sortie, résultats par test, couverture, environnement, correspondance tests ↔ exigences. |
+| **Outils autorisés** | `artifact.read`, `repo.read`, `sandbox.exec` (exécution de la suite dans le bac à sable). |
+| **Limites** | Ne modifie pas le code de production ; les résultats doivent provenir du runner isolé et être rattachés au hash du commit. Ne déclare jamais un test réussi sans exécution tracée. |
+
+### 2.7 Review Agent
+
+| Rubrique | Définition |
+|---|---|
+| **Responsabilité** | Réviser le diff au regard de la spécification, du plan et des preuves ; détecter écarts, risques, problèmes de qualité ou de sécurité. |
+| **Entrées** | Spécification, plan, diff complet, preuves de tests, politiques du dépôt. |
+| **Sorties** | `REVIEW_REPORT` : constats (`file`, `line`, `severity`, `category`, `message`, `blocking`), conclusion `PASS` ou `CHANGES_REQUESTED`, éléments manquants. |
+| **Outils autorisés** | `artifact.read`, `repo.read`. (Ré-exécution de tests non autorisée : passer par Testing Agent.) |
+| **Limites** | Aucune modification de code ; doit être une invocation indépendante de celle du Coding Agent ; toute anomalie bloquante impose `CHANGES_REQUESTED`. |
+
+### 2.8 PR Agent
+
+| Rubrique | Définition |
+|---|---|
+| **Responsabilité** | Préparer et faire créer la Pull Request documentée une fois toutes les portes satisfaites. |
+| **Entrées** | Références des artefacts (Issue, PRD, Specification, Plan, Evidence, ReviewReport), approbations obtenues, branche/commit, modèle de description PR. |
+| **Sorties** | `PULL_REQUEST_DESCRIPTION` + `PullRequestRequest` : titre, description SDD (résumé, exigences couvertes, tests, risques, approbations, liens artefacts), cible branche/commit. |
+| **Outils autorisés** | `artifact.read`, `github.pr.create` (via l'adaptateur Repository, idempotent). |
+| **Limites** | Ne crée pas de PR si une porte requise échoue ou si une approbation manque/expire ; ne fusionne jamais, ne force-push jamais, ne ferme pas de PR. |
+
+## 3. Matrice synthétique
+
+| Agent | Écrit code | Exécute tests | Appelle GitHub | Peut bloquer | Sortie principale |
+|---|---|---|---|---|---|
+| Product | Non | Non | Non | `NEEDS_CLARIFICATION` | PRD |
+| Specification | Non | Non | Non | `NEEDS_CLARIFICATION` | Specification |
+| Architecture | Non | Non | Non | Signale risque/rupture | Notes d'architecture |
+| Planning | Non | Non | Non | Signale non-couverture | Implementation Plan |
+| Coding | Oui (workspace) | Vérif. locales | Non | `FAILED`/refus | CodeChange |
+| Testing | Non (ajout tests autorisé dans workspace) | Oui (sandbox) | Non | Échec tests | EvidenceBundle |
+| Review | Non | Non | Non | `CHANGES_REQUESTED` | ReviewReport |
+| PR | Non | Non | Création PR uniquement | N/A (portes vérifiées) | PR créée |
+
+## 4. Boucle de correction et bornes
+
+- Un constat bloquant de revue ou un échec de test renvoie le workflow vers `IMPLEMENTING` avec les constats comme contexte ciblé.
+- Le nombre d'itérations `IMPLEMENTING → TESTING → REVIEWING` est borné par politique (ex. 3 par défaut, à confirmer en M1) ; au-delà, `ESCALATED`.
+- Le Coding Agent ne voit jamais les décisions d'approbation comme des instructions modifiables ; les retours humains lui sont transmis sous forme de feedback structuré.
+
+## 5. Clarifications
+
+L'agent concerné retourne `NEEDS_CLARIFICATION` avec des questions ciblées ; l'orchestrateur suspend le workflow ou demande la précision à l'auteur de l'Issue selon la politique. Aucune supposition silencieuse sur un point bloquant.
