@@ -167,9 +167,11 @@ def test_prompt_registry_loads_four_versioned_security_hardened_prompts() -> Non
     definitions = registry.list()
     assert [definition.agent_name for definition in definitions] == [
         AgentName.ARCHITECTURE,
+        AgentName.CODING,
         AgentName.PLANNING,
         AgentName.PRODUCT,
         AgentName.SPECIFICATION,
+        AgentName.TESTING,
     ]
     assert all(definition.version == "v1" for definition in definitions)
     assert {definition.prompt_version for definition in definitions} == {
@@ -177,12 +179,16 @@ def test_prompt_registry_loads_four_versioned_security_hardened_prompts() -> Non
         "specification@v1",
         "architecture@v1",
         "planning@v1",
+        "coding@v1",
+        "testing@v1",
     }
     assert {definition.output_schema_name for definition in definitions} == {
         "product_output",
         "specification_output",
         "architecture_output",
         "planning_output",
+        "coding_action_output",
+        "testing_plan_output",
     }
     for definition in definitions:
         text = definition.system_prompt
@@ -193,7 +199,7 @@ def test_prompt_registry_loads_four_versioned_security_hardened_prompts() -> Non
         assert "JSON" in text
         assert len(text) > 500
     with pytest.raises(PromptNotFoundError):
-        registry.get(AgentName.CODING)
+        registry.get(AgentName.REVIEW)
 
 
 @pytest.mark.parametrize(

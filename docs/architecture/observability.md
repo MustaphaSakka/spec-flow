@@ -137,3 +137,7 @@ Objectifs indicatifs (à affiner) : alerte si coût par workflow > seuil configu
 
 - Spans techniques OTel émis : `agent.invocation` (workflow_run_id, step_name, attempt, invocation_id, agent_name, correlation_id, provider, model, prompt_version, input_tokens, output_tokens, total_tokens, estimated_cost_usd, llm_attempts, latency_ms, status/outcome, error_code) et `llm.chat` (mêmes identifiants de corrélation, provider/modèle, tentative LLM, caractères du prompt, tokens, latence, finish_reason, outcome, error_code, retryable). Aucun contenu de prompt, corps d'issue, artefact ou secret n'est attaché aux spans/logs.
 - Langfuse : aucune abstraction Langfuse opérationnelle n'existait avant MVP-3 et aucune dépendance n'a été introduite ; OTel reste l'observabilité technique unique du pipeline. Un adaptateur Langfuse optionnel reste différé derrière un port futur (ADR-0009/ADR-0027).
+
+## 10. Implémentation MVP-4
+
+- Spans ajoutés : `workspace.create`, `workspace.cleanup`, `repository.clone`, `repository.branch.create`, `repository.commit`, `coding.task`, `testing.run`, `testing.result`, `sandbox.execute`, `tool.call` (écriture). Attributs : `workflow_run_id`, `workspace_id`, `repository_id`, `branch_name`, `commit_sha`, `command_id`, `image`, `exit_code`, `duration_ms`, `status`/`outcome`, `error_code`, compteurs/valeurs de hash. Aucun chemin hôte sensible, contenu de fichier, stdout/stderr complet, prompt ou secret n'est attaché aux spans/logs ; les preuves stockent des extraits expurgés et tronqués.

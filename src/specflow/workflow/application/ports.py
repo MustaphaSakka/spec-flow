@@ -129,6 +129,27 @@ class ApprovalPort(Protocol):
     def request_approval(self, request: ApprovalGateRequest) -> ApprovalGateHandle: ...
 
 
+@dataclass(frozen=True, slots=True)
+class WorkspaceSnapshot:
+    workspace_id: UUID
+    workflow_run_id: UUID
+    repository_id: int
+    branch_name: str
+    base_commit_sha: str
+    head_commit_sha: str | None
+    status: str
+
+
+class WorkspaceStepPort(Protocol):
+    """Port workflow vers Code Repository (workspace isolé et cycle de vie)."""
+
+    def ensure_workspace(self, workflow_run_id: UUID, repository_id: int) -> WorkspaceSnapshot: ...
+    def activate_workspace(self, workflow_run_id: UUID) -> WorkspaceSnapshot: ...
+    def get_workspace(self, workflow_run_id: UUID) -> WorkspaceSnapshot | None: ...
+    def complete_workspace(self, workflow_run_id: UUID) -> WorkspaceSnapshot: ...
+    def fail_workspace(self, workflow_run_id: UUID, error_code: str) -> WorkspaceSnapshot: ...
+
+
 class StepExecutorPort(Protocol):
     def execute(self, request: StepExecutionRequest) -> StepExecutionResult: ...
 

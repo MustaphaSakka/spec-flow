@@ -368,10 +368,15 @@ class ReviewAgent:
 
 class PRAgent:
     def invoke(self, context: AgentContext) -> AgentResult:
-        branch = f"specflow/{context.workflow_run_id}"
-        commit_sha = sha256(f"{context.workflow_run_id}:{context.step_name}:{context.attempt}".encode()).hexdigest()[
-            :40
-        ]
+        workspace = context.workspace
+        if workspace is not None and workspace.head_commit_sha and len(workspace.head_commit_sha) >= 40:
+            branch = workspace.branch_name
+            commit_sha = workspace.head_commit_sha[:40]
+        else:
+            branch = f"specflow/{context.workflow_run_id}"
+            commit_sha = sha256(
+                f"{context.workflow_run_id}:{context.step_name}:{context.attempt}".encode()
+            ).hexdigest()[:40]
         body = (
             f"## SpecFlow simulated Pull Request\n\n"
             f"- Workflow: `{context.workflow_run_id}`\n"

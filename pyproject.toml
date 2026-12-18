@@ -492,3 +492,191 @@ layers = [
     "specflow.human_approval.application",
     "specflow.human_approval.domain",
 ]
+
+[[tool.importlinter.contracts]]
+id = "code-repository-domain-is-pure"
+name = "Le domaine code_repository ne dépend d'aucun framework, ni du bootstrap, ni d'autres contextes"
+type = "forbidden"
+source_modules = ["specflow.code_repository.domain"]
+forbidden_modules = [
+    "fastapi",
+    "starlette",
+    "pydantic",
+    "pydantic_settings",
+    "sqlalchemy",
+    "alembic",
+    "psycopg",
+    "httpx",
+    "subprocess",
+    "opentelemetry",
+    "openai",
+    "anthropic",
+    "langchain",
+    "langgraph",
+    "langfuse",
+    "specflow.code_repository.application",
+    "specflow.code_repository.adapters",
+    "specflow.workflow",
+    "specflow.specification",
+    "specflow.github_integration",
+    "specflow.event_delivery",
+    "specflow.agent_execution",
+    "specflow.human_approval",
+    "specflow.bootstrap",
+]
+
+[[tool.importlinter.contracts]]
+id = "code-repository-application-ignores-adapters"
+name = "L'application code_repository ne dépend ni des adaptateurs, ni d'autres contextes, ni du bootstrap"
+type = "forbidden"
+source_modules = ["specflow.code_repository.application"]
+forbidden_modules = [
+    "fastapi",
+    "starlette",
+    "sqlalchemy",
+    "alembic",
+    "psycopg",
+    "httpx",
+    "subprocess",
+    "opentelemetry",
+    "openai",
+    "anthropic",
+    "langchain",
+    "langgraph",
+    "langfuse",
+    "specflow.code_repository.adapters",
+    "specflow.workflow",
+    "specflow.specification",
+    "specflow.github_integration",
+    "specflow.event_delivery",
+    "specflow.agent_execution",
+    "specflow.human_approval",
+    "specflow.bootstrap",
+]
+
+[[tool.importlinter.contracts]]
+id = "code-repository-adapters-ignore-bootstrap"
+name = "Les adaptateurs code_repository ne dépendent ni du bootstrap, ni d'autres contextes"
+type = "forbidden"
+source_modules = ["specflow.code_repository.adapters"]
+forbidden_modules = [
+    "fastapi",
+    "starlette",
+    "opentelemetry",
+    "openai",
+    "anthropic",
+    "langchain",
+    "langgraph",
+    "langfuse",
+    "specflow.workflow",
+    "specflow.specification",
+    "specflow.github_integration",
+    "specflow.event_delivery",
+    "specflow.agent_execution",
+    "specflow.human_approval",
+    "specflow.bootstrap",
+]
+
+[[tool.importlinter.contracts]]
+id = "code-repository-layers"
+name = "Couches hexagonales du module code_repository"
+type = "layers"
+layers = [
+    "specflow.code_repository.adapters",
+    "specflow.code_repository.application",
+    "specflow.code_repository.domain",
+]
+
+[[tool.importlinter.contracts]]
+id = "quality-review-domain-is-pure"
+name = "Le domaine quality_review ne dépend d'aucun framework, ni du bootstrap, ni d'autres contextes"
+type = "forbidden"
+source_modules = ["specflow.quality_review.domain"]
+forbidden_modules = [
+    "fastapi",
+    "starlette",
+    "pydantic",
+    "pydantic_settings",
+    "sqlalchemy",
+    "alembic",
+    "psycopg",
+    "httpx",
+    "subprocess",
+    "opentelemetry",
+    "openai",
+    "anthropic",
+    "langchain",
+    "langgraph",
+    "langfuse",
+    "specflow.quality_review.application",
+    "specflow.quality_review.adapters",
+    "specflow.workflow",
+    "specflow.specification",
+    "specflow.github_integration",
+    "specflow.event_delivery",
+    "specflow.agent_execution",
+    "specflow.human_approval",
+    "specflow.bootstrap",
+]
+
+[[tool.importlinter.contracts]]
+id = "quality-review-application-ignores-adapters"
+name = "L'application quality_review ne dépend ni des adaptateurs, ni d'autres contextes, ni du bootstrap"
+type = "forbidden"
+source_modules = ["specflow.quality_review.application"]
+forbidden_modules = [
+    "fastapi",
+    "starlette",
+    "sqlalchemy",
+    "alembic",
+    "psycopg",
+    "httpx",
+    "subprocess",
+    "opentelemetry",
+    "openai",
+    "anthropic",
+    "langchain",
+    "langgraph",
+    "langfuse",
+    "specflow.quality_review.adapters",
+    "specflow.workflow",
+    "specflow.specification",
+    "specflow.github_integration",
+    "specflow.event_delivery",
+    "specflow.agent_execution",
+    "specflow.human_approval",
+    "specflow.bootstrap",
+]
+
+[[tool.importlinter.contracts]]
+id = "quality-review-adapters-ignore-bootstrap"
+name = "Les adaptateurs quality_review ne dépendent ni du bootstrap, ni d'autres contextes"
+type = "forbidden"
+source_modules = ["specflow.quality_review.adapters"]
+forbidden_modules = [
+    "fastapi",
+    "starlette",
+    "opentelemetry",
+    "openai",
+    "anthropic",
+    "langchain",
+    "langgraph",
+    "langfuse",
+    "specflow.workflow",
+    "specflow.specification",
+    "specflow.github_integration",
+    "specflow.event_delivery",
+    "specflow.agent_execution",
+    "specflow.human_approval",
+    "specflow.bootstrap",
+]
+
+[[tool.importlinter.contracts]]
+id = "quality-review-layers"
+name = "Couches hexagonales du module quality_review"
+type = "layers"
+layers = [
+    "specflow.quality_review.adapters",
+    "specflow.quality_review.application",
+    "specflow.quality_review.domain",
+]

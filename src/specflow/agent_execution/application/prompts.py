@@ -47,6 +47,18 @@ _COGNITIVE_PROMPT_FILES: dict[AgentName, tuple[str, str, str, str]] = {
         "Décisions d'architecture et spécification technique",
     ),
     AgentName.PLANNING: ("v1", "planning_v1.md", "planning_output", "Plan d'implémentation et tâches"),
+    AgentName.CODING: (
+        "v1",
+        "coding_v1.md",
+        "coding_action_output",
+        "Implémentation bornée des tâches via outils de workspace",
+    ),
+    AgentName.TESTING: (
+        "v1",
+        "testing_v1.md",
+        "testing_plan_output",
+        "Exécution et analyse des tests dans la sandbox",
+    ),
 }
 
 

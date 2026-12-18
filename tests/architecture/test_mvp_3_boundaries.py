@@ -64,9 +64,11 @@ def test_versioned_prompt_resources_exist_for_the_four_cognitive_agents() -> Non
     files = sorted(path.name for path in PROMPTS.glob("*.md"))
     assert files == [
         "architecture_v1.md",
+        "coding_v1.md",
         "planning_v1.md",
         "product_v1.md",
         "specification_v1.md",
+        "testing_v1.md",
     ]
     for filename in files:
         content = (PROMPTS / filename).read_text(encoding="utf-8")

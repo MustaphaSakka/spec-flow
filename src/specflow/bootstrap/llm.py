@@ -16,6 +16,12 @@ from ..agent_execution.adapters.llm_openai_compatible import (
 )
 from ..agent_execution.adapters.simulated import SimulatedAgentBehavior, default_simulated_agents
 from ..agent_execution.application.cognitive_agents import build_cognitive_agents
+from ..agent_execution.application.execution_agents import (
+    CodingAgentConfig,
+    TestingAgentConfig,
+    build_execution_agents,
+)
+from ..agent_execution.application.execution_tools import CodingToolbox, TestingToolbox
 from ..agent_execution.application.llm_contracts import LlmGenerationConfig
 from ..agent_execution.application.llm_runtime import (
     LlmBudgetPolicy,
@@ -165,9 +171,7 @@ class LlmSettings(BaseSettings):
             if not self.model:
                 missing.append("SPECFLOW_LLM_MODEL")
             if missing:
-                raise ValueError(
-                    "openai_compatible real mode requires explicit configuration: " + ", ".join(missing)
-                )
+                raise ValueError("openai_compatible real mode requires explicit configuration: " + ", ".join(missing))
         return self
 
 
@@ -240,13 +244,34 @@ def build_hybrid_agent_roster(
     prompt_registry: PromptRegistry | None = None,
     generation: LlmGenerationConfig | None = None,
     simulated_behavior: SimulatedAgentBehavior | None = None,
+    coding_toolbox: CodingToolbox | None = None,
+    testing_toolbox: TestingToolbox | None = None,
+    coding_config: CodingAgentConfig | None = None,
+    testing_config: TestingAgentConfig | None = None,
 ) -> dict[AgentName, AgentPort]:
+    if (coding_toolbox is None) != (testing_toolbox is None):
+        raise ValueError("coding and testing toolboxes must be provided together")
     registry = prompt_registry if prompt_registry is not None else default_prompt_registry()
     cognitive = build_cognitive_agents(gateway=llm_gateway, prompts=registry, generation=generation)
     simulated = default_simulated_agents(simulated_behavior)
     roster: dict[AgentName, AgentPort] = dict(cognitive)
-    for name in (AgentName.CODING, AgentName.TESTING, AgentName.REVIEW, AgentName.PR):
-        roster[name] = simulated[name]
+    if coding_toolbox is not None and testing_toolbox is not None:
+        execution = build_execution_agents(
+            gateway=llm_gateway,
+            prompts=registry,
+            coding_toolbox=coding_toolbox,
+            testing_toolbox=testing_toolbox,
+            generation=generation,
+            coding_config=coding_config,
+            testing_config=testing_config,
+        )
+        roster[AgentName.CODING] = execution[AgentName.CODING]
+        roster[AgentName.TESTING] = execution[AgentName.TESTING]
+        for name in (AgentName.REVIEW, AgentName.PR):
+            roster[name] = simulated[name]
+    else:
+        for name in (AgentName.CODING, AgentName.TESTING, AgentName.REVIEW, AgentName.PR):
+            roster[name] = simulated[name]
     if set(roster) != set(AgentName) or len(roster) != 8:
         raise ValueError("hybrid roster must contain exactly the 8 MVP agents")
     return roster

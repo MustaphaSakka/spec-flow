@@ -63,6 +63,7 @@ from .llm import (
     build_llm_gateway,
     llm_generation_config,
 )
+from .mvp4 import Mvp4Components, Mvp4Config, build_mvp4_components
 
 
 @dataclass(frozen=True, slots=True)
@@ -74,6 +75,7 @@ class MvpScenarioConfig:
     pr_gate_enabled: bool = True
     simulated_approvals_enabled: bool = False
     agent_mode: Literal["simulated", "cognitive"] = "simulated"
+    mvp4: Mvp4Config | None = None
     testing_failures: int = 0
     review_changes_requested: int = 0
     product_validation_failures: int = 0
@@ -96,6 +98,8 @@ class MvpScenarioConfig:
             raise ValueError("inbox_max_attempts must be positive")
         if self.agent_mode not in ("simulated", "cognitive"):
             raise ValueError("agent_mode must be 'simulated' or 'cognitive'")
+        if self.mvp4 is not None and self.agent_mode != "cognitive":
+            raise ValueError("mvp4 execution requires agent_mode='cognitive'")
 
 
 @dataclass(frozen=True)
@@ -111,6 +115,7 @@ class MvpRuntime:
     approval_gateway_adapter: HumanApprovalGatewayAdapter | None = None
     llm_gateway: LlmGateway | None = None
     prompt_registry: PromptRegistry | None = None
+    mvp4_components: Mvp4Components | None = None
 
 
 @dataclass(frozen=True)
@@ -176,6 +181,17 @@ def build_mvp_runtime(
 
     workflow_uow_factory = SqlAlchemyWorkflowUnitOfWorkFactory(engine, inbox_factory)
     sdd_port = SpecificationEngineSddPort(specification_engine)
+    mvp4_components: Mvp4Components | None = None
+    if active_config.mvp4 is not None:
+        mvp4_components = build_mvp4_components(
+            engine=engine,
+            config=active_config.mvp4,
+            clock=runtime_clock,
+            id_generator=runtime_ids,
+            logger=runtime_logger,
+            metrics=runtime_metrics,
+            tracer=runtime_tracer,
+        )
     simulated_behavior = SimulatedAgentBehavior(
         testing_failures=active_config.testing_failures,
         review_changes_requested=active_config.review_changes_requested,
@@ -199,11 +215,20 @@ def build_mvp_runtime(
             prompt_registry=effective_prompts,
             generation=llm_generation,
             simulated_behavior=simulated_behavior,
+            coding_toolbox=mvp4_components.coding_toolbox if mvp4_components is not None else None,
+            testing_toolbox=mvp4_components.testing_toolbox if mvp4_components is not None else None,
+            coding_config=active_config.mvp4.coding if active_config.mvp4 is not None else None,
+            testing_config=active_config.mvp4.testing if active_config.mvp4 is not None else None,
         )
     else:
         agents = default_simulated_agents(simulated_behavior)
     agent_runtime = AgentRuntime(agents, tracer=runtime_tracer)
-    simulated_executor = SimulatedAgentStepExecutor(runtime=agent_runtime, sdd=sdd_port)
+    simulated_executor = SimulatedAgentStepExecutor(
+        runtime=agent_runtime,
+        sdd=sdd_port,
+        workspace_port=mvp4_components.workspace_step_port if mvp4_components is not None else None,
+        tracer=runtime_tracer,
+    )
     step_executor: StepExecutorPort = executor if executor is not None else simulated_executor
 
     approval_processor: SimulatedApprovalProcessor | None = None
@@ -300,6 +325,7 @@ def build_mvp_runtime(
         approval_gateway_adapter=gateway_adapter,
         llm_gateway=effective_gateway if active_config.agent_mode == "cognitive" else None,
         prompt_registry=effective_prompts if active_config.agent_mode == "cognitive" else None,
+        mvp4_components=mvp4_components,
     )
 
 

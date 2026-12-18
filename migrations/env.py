@@ -6,6 +6,9 @@ from logging.config import fileConfig
 from alembic import context
 from sqlalchemy import create_engine, pool
 
+from specflow.code_repository.adapters.outbound.persistence.tables import (
+    metadata as code_repository_metadata,
+)
 from specflow.event_delivery.adapters.persistence.tables import (
     metadata as eventing_metadata,
 )
@@ -14,6 +17,9 @@ from specflow.github_integration.adapters.outbound.persistence.tables import (
 )
 from specflow.human_approval.adapters.outbound.persistence.tables import (
     metadata as approval_metadata,
+)
+from specflow.quality_review.adapters.outbound.persistence.tables import (
+    metadata as quality_review_metadata,
 )
 from specflow.specification.adapters.outbound.persistence.tables import (
     metadata as specification_metadata,
@@ -32,6 +38,8 @@ target_metadata = [
     eventing_metadata,
     workflow_metadata,
     approval_metadata,
+    code_repository_metadata,
+    quality_review_metadata,
 ]
 
 

@@ -1,15 +1,38 @@
 from __future__ import annotations
 
 import json
+import re
 from typing import Any
 
-from ..application.llm_contracts import LlmRequest, LlmResponse, LlmUsage
+from ..application.llm_contracts import (
+    LlmRequest,
+    LlmResponse,
+    LlmRole,
+    LlmUsage,
+)
 from ..application.llm_errors import LlmStructuredOutputError
 from ..application.ports import LlmGateway
 from ..domain.value_objects import AgentName
 
 DETERMINISTIC_PROVIDER = "deterministic-fake"
 DETERMINISTIC_MODEL = "deterministic-fake"
+
+
+_CONTEXT_BLOCK_RE = re.compile(r"<untrusted_context>\s*(\{.*?\})\s*</untrusted_context>", re.DOTALL)
+
+
+def _context_payload(request: LlmRequest) -> dict[str, Any]:
+    for message in request.messages:
+        if message.role is not LlmRole.USER:
+            continue
+        for match in _CONTEXT_BLOCK_RE.finditer(message.content):
+            try:
+                parsed = json.loads(match.group(1))
+            except json.JSONDecodeError:
+                continue
+            if isinstance(parsed, dict):
+                return parsed
+    return {}
 
 
 def deterministic_structured_output(request: LlmRequest) -> dict[str, Any]:
@@ -123,17 +146,13 @@ def deterministic_structured_output(request: LlmRequest) -> dict[str, Any]:
             "questions": [],
             "confidence": "HIGH",
             "implementationPlan": {
-                "summary": (
-                    f"Deterministic implementation plan for issue #{issue_number} (attempt {attempt})"
-                ),
+                "summary": (f"Deterministic implementation plan for issue #{issue_number} (attempt {attempt})"),
                 "steps": ["Implement the domain change", "Add verification tests"],
                 "ordering": ["TASK-001", "TASK-002"],
                 "verificationStrategy": "Run pytest, ruff, mypy and import-linter",
                 "risks": ["Incomplete simulated output"],
                 "rollback": "Revert the dedicated branch before merge",
-                "requirementCoverage": [
-                    {"requirement": "REQ-001", "tasks": ["TASK-001", "TASK-002"]}
-                ],
+                "requirementCoverage": [{"requirement": "REQ-001", "tasks": ["TASK-001", "TASK-002"]}],
                 "references": references,
             },
             "tasks": [
@@ -158,6 +177,58 @@ def deterministic_structured_output(request: LlmRequest) -> dict[str, Any]:
                     "requirementRefs": ["REQ-001"],
                 },
             ],
+        }
+    if agent is AgentName.CODING:
+        assistant_count = sum(1 for message in request.messages if message.role is LlmRole.ASSISTANT)
+        if assistant_count == 0:
+            return {
+                "action": "write_file",
+                "path": "specflow_change.py",
+                "content": (
+                    "# Deterministic MVP-4 CI change\n"
+                    f"CORRELATION = {str(metadata.workflow_run_id)!r}\n"
+                    f"ATTEMPT = {attempt}\n"
+                    "VALUE = 'deterministic-change'\n"
+                ),
+            }
+        if assistant_count == 1:
+            return {
+                "action": "commit",
+                "message": f"Deterministic change for workflow {workflow_id} attempt {attempt}",
+                "task_keys": [],
+            }
+        return {
+            "action": "finish",
+            "summary": f"Deterministic code change committed for workflow {workflow_id} attempt {attempt}",
+        }
+    if agent is AgentName.TESTING:
+        context = _context_payload(request)
+        if request.schema_name == "testing_analysis_output":
+            observations = (
+                context.get("extra", {}).get("test_observations", []) if isinstance(context.get("extra"), dict) else []
+            )
+            outcomes = [item.get("outcome") for item in observations if isinstance(item, dict)]
+            category = (
+                "CODE"
+                if "FAIL" in outcomes
+                else ("ENVIRONMENT" if ("BLOCKED" in outcomes or "ERROR" in outcomes) else "UNCLEAR")
+            )
+            return {
+                "summary": f"Deterministic testing analysis for workflow {workflow_id} attempt {attempt}",
+                "failure_category": category,
+                "recommendations": ["Inspect test observations and correct the implementation"] if outcomes else [],
+            }
+        extra = context.get("extra", {}) if isinstance(context.get("extra"), dict) else {}
+        raw_commands = extra.get("allowed_test_commands", [])
+        command_ids: list[str] = []
+        if isinstance(raw_commands, list):
+            for item in raw_commands:
+                if isinstance(item, dict) and isinstance(item.get("command_id"), str):
+                    command_ids.append(str(item["command_id"]))
+                    break
+        return {
+            "command_ids": command_ids,
+            "rationale": "Run the first configured allowed test command deterministically.",
         }
     raise LlmStructuredOutputError(f"no deterministic structured output for agent {agent.value}")
 

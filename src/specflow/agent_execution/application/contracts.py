@@ -27,6 +27,14 @@ class AgentIssueContext(_ContractModel):
     untrusted: Literal[True] = True
 
 
+class AgentWorkspaceContext(_ContractModel):
+    workspace_id: UUID
+    repository_id: int = Field(ge=1)
+    branch_name: str = Field(min_length=1, max_length=200)
+    base_commit_sha: str = Field(min_length=40, max_length=64)
+    head_commit_sha: str | None = Field(default=None, min_length=40, max_length=64)
+
+
 class AgentInvocationMetadata(_ContractModel):
     provider: str = Field(min_length=1, max_length=128)
     model: str = Field(min_length=1, max_length=128)
@@ -82,6 +90,7 @@ class AgentTestResult(_ContractModel):
     failed: int = Field(ge=0)
     commands: tuple[str, ...] = ()
     summary: str = Field(min_length=1, max_length=500)
+    outcome: Literal["PASS", "FAIL", "BLOCKED", "ERROR"] | None = None
 
 
 class AgentReviewFinding(_ContractModel):
@@ -123,6 +132,7 @@ class AgentContext(_ContractModel):
     issue_number: int = Field(gt=0)
     artifacts: tuple[AgentArtifactInput, ...] = ()
     issue: AgentIssueContext | None = None
+    workspace: AgentWorkspaceContext | None = None
     feedback: dict[str, Any] | None = None
     constraints: tuple[str, ...] = ("bounded_context", "read_only_inputs")
     locale: str = Field(default="fr", min_length=2, max_length=16)

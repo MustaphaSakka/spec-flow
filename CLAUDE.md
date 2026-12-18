@@ -16,7 +16,7 @@ Objectif : une plateforme robuste, industrialisable et extensible, fondée sur u
 - **M2 `specification`** : implémenté et testé.
 - **M3.1 `event_delivery` + `workflow`** : implémenté et testé.
 - **M3.2 (`human_approval`, ponts SDD, `ExpireApprovalBinding`)** : sous-ensemble minimal d'approbations humaines persistées livré par MVP-2 ; expiration/révocation, `ExpireApprovalBinding` et politiques avancées restent non démarrés.
-- **MVP — Pipeline agentique minimal** : **MVP-0 cadré** (documentation, ADR-0025, OpenSpec, en attente de revue) ; **MVP-1 implémenté et testé** (orchestration déterministe avec 8 agents simulés, en attente de revue) ; **MVP-2 implémenté et testé** (approbations humaines persistées minimales, identité locale et CLI opérateur, en attente de revue) ; **MVP-3 implémenté et testé** (4 agents cognitifs Product/Specification/Architecture/Planning via LlmGateway, 4 agents simulés, mode CI déterministe, en attente de revue) ; **MVP-4 à MVP-5 non démarrés**.
+- **MVP — Pipeline agentique minimal** : **MVP-0 cadré** (documentation, ADR-0025, OpenSpec, en attente de revue) ; **MVP-1 implémenté et testé** (orchestration déterministe avec 8 agents simulés, en attente de revue) ; **MVP-2 implémenté et testé** (approbations humaines persistées minimales, identité locale et CLI opérateur, en attente de revue) ; **MVP-3 implémenté et testé** (4 agents cognitifs Product/Specification/Architecture/Planning via LlmGateway, 4 agents simulés, mode CI déterministe, en attente de revue) ; **MVP-4 implémenté et testé en mode déterministe/synthétique** (workspace Git, sandbox Docker prototype durci, Coding/Testing réels, Review/PR simulés ; campagne réelle différée) ; **MVP-5 non démarré**.
 
 ## 1bis. Priorité MVP
 
@@ -85,6 +85,7 @@ Bounded contexts et responsabilités :
 - `human_approval` (schéma `approval`) : créé en MVP-2 (demandes/décisions persistées, identité locale, historique, outbox ; statuts `PENDING/APPROVED/REJECTED`) ; expiration/révocation et politiques avancées différées.
 - `agent_execution` : créé en MVP-1 et étendu en MVP-3 (domaine pur, contrats Pydantic des 8 agents, LlmGateway, prompts versionnés, 4 agents cognitifs et adaptateur OpenAI-compatible configurable, runtime simulé déterministe) ; ne dépend jamais de `workflow` ni d'un SDK fournisseur dans le domaine/application. `code_repository`, `quality_review` : prévus par MVP-4/MVP-5 ; non créés à ce jour.
 - `human_approval` ne dépend jamais directement de `workflow` ni de `specification` : intégration par ports, outbox/inbox et adaptateurs de composition dans `src/specflow/bootstrap/`.
+- `code_repository` et `quality_review` sont créés en MVP-4 (workspaces/commits ; sandbox/politique/preuves) et câblés uniquement par adaptateurs de composition ; `workflow` et `agent_execution` ne les importent jamais directement.
 - `shared` : uniquement des abstractions techniques transverses ; aucune logique métier.
 
 Interdits :

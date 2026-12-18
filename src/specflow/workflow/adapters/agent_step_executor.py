@@ -11,6 +11,7 @@ from ...agent_execution.application.contracts import (
     AgentInvocationError,
     AgentIssueContext,
     AgentResult,
+    AgentWorkspaceContext,
 )
 from ...agent_execution.application.runtime import AgentRuntime
 from ...agent_execution.domain.value_objects import (
@@ -19,6 +20,7 @@ from ...agent_execution.domain.value_objects import (
     AgentName,
     AgentStatus,
 )
+from ...shared.tracing import NoOpTracer, TechnicalTracer, span_attributes
 from ...specification.domain.canonical import (
     canonicalize_content,
     compute_content_hash,
@@ -37,7 +39,12 @@ from ..application.errors import (
     SddReferenceNotFoundError,
     SddUnavailableError,
 )
-from ..application.ports import SddPort, StepExecutorPort
+from ..application.ports import (
+    SddPort,
+    StepExecutorPort,
+    WorkspaceSnapshot,
+    WorkspaceStepPort,
+)
 
 _STEP_AGENTS: dict[str, AgentName] = {
     "analyze": AgentName.PRODUCT,
@@ -70,8 +77,24 @@ _CONTENT_TYPES_BY_AGENT: dict[AgentName, frozenset[AgentArtifactType]] = {
             AgentArtifactType.IMPLEMENTATION_PLAN,
         }
     ),
-    AgentName.CODING: frozenset(),
-    AgentName.TESTING: frozenset(),
+    AgentName.CODING: frozenset(
+        {
+            AgentArtifactType.PRD,
+            AgentArtifactType.FUNCTIONAL_SPECIFICATION,
+            AgentArtifactType.ARCHITECTURE_DOCUMENT,
+            AgentArtifactType.TECHNICAL_SPECIFICATION,
+            AgentArtifactType.IMPLEMENTATION_PLAN,
+            AgentArtifactType.TASK,
+        }
+    ),
+    AgentName.TESTING: frozenset(
+        {
+            AgentArtifactType.FUNCTIONAL_SPECIFICATION,
+            AgentArtifactType.TECHNICAL_SPECIFICATION,
+            AgentArtifactType.IMPLEMENTATION_PLAN,
+            AgentArtifactType.TASK,
+        }
+    ),
     AgentName.REVIEW: frozenset(),
     AgentName.PR: frozenset(),
 }
@@ -95,10 +118,14 @@ class SimulatedAgentStepExecutor(StepExecutorPort):
         runtime: AgentRuntime,
         sdd: SddPort,
         caller_actor_id: str = "mvp-sim-agent",
+        workspace_port: WorkspaceStepPort | None = None,
+        tracer: TechnicalTracer | None = None,
     ) -> None:
         self._runtime = runtime
         self._sdd = sdd
         self._caller_actor_id = caller_actor_id
+        self._workspace_port = workspace_port
+        self._tracer = tracer if tracer is not None else NoOpTracer()
 
     def execute(self, request: StepExecutionRequest) -> StepExecutionResult:
         agent_name = _STEP_AGENTS.get(request.step_name)
@@ -159,6 +186,53 @@ class SimulatedAgentStepExecutor(StepExecutorPort):
                 error_message=str(exc),
             )
         context_artifacts = tuple(context_artifacts_list)
+        workspace_snapshot: WorkspaceSnapshot | None = None
+        if self._workspace_port is not None and agent_name in (
+            AgentName.CODING,
+            AgentName.TESTING,
+            AgentName.REVIEW,
+            AgentName.PR,
+        ):
+            try:
+                if agent_name is AgentName.CODING:
+                    self._workspace_port.ensure_workspace(request.workflow_run_id, request.repository_id)
+                    workspace_snapshot = self._workspace_port.activate_workspace(request.workflow_run_id)
+                else:
+                    workspace_snapshot = self._workspace_port.get_workspace(request.workflow_run_id)
+                    if workspace_snapshot is None or workspace_snapshot.head_commit_sha is None:
+                        return StepExecutionResult(
+                            outcome=StepExecutorOutcome.PERMANENT_ERROR,
+                            error_code="WORKSPACE_NOT_READY",
+                            error_message="workspace or committed code change is missing",
+                        )
+                    if workspace_snapshot.status not in ("READY", "ACTIVE", "COMPLETED"):
+                        return StepExecutionResult(
+                            outcome=StepExecutorOutcome.PERMANENT_ERROR,
+                            error_code="WORKSPACE_NOT_READY",
+                            error_message=f"workspace status is {workspace_snapshot.status}",
+                        )
+            except Exception as exc:
+                error_code = str(getattr(exc, "error_code", type(exc).__name__))
+                transient = error_code in ("GIT_UNAVAILABLE", "GIT_TIMEOUT", "WORKSPACE_CLONE_FAILED")
+                return StepExecutionResult(
+                    outcome=(StepExecutorOutcome.TRANSIENT_ERROR if transient else StepExecutorOutcome.PERMANENT_ERROR),
+                    error_code=error_code[:100],
+                    error_message=str(exc)[:500],
+                    details={"error_code": error_code[:100]},
+                )
+        workspace_context = None
+        if (
+            workspace_snapshot is not None
+            and workspace_snapshot.head_commit_sha is not None
+            and workspace_snapshot.base_commit_sha
+        ):
+            workspace_context = AgentWorkspaceContext(
+                workspace_id=workspace_snapshot.workspace_id,
+                repository_id=max(1, workspace_snapshot.repository_id),
+                branch_name=workspace_snapshot.branch_name,
+                base_commit_sha=workspace_snapshot.base_commit_sha,
+                head_commit_sha=workspace_snapshot.head_commit_sha,
+            )
         invocation_id = f"{request.workflow_run_id}:{request.step_name}:{request.attempt}"
         issue = self._issue_context(request)
         context = AgentContext(
@@ -174,19 +248,29 @@ class SimulatedAgentStepExecutor(StepExecutorPort):
             issue_number=request.issue_number if request.issue_number > 0 else 1,
             artifacts=context_artifacts,
             issue=issue,
+            workspace=workspace_context,
             feedback=request.feedback,
             constraints=("bounded_context", "read_only_inputs", "sequential_single_agent"),
             locale="fr",
         )
         try:
-            agent_result = self._runtime.invoke(context)
+            if agent_name is AgentName.CODING:
+                with self._tracer.start_span(
+                    "coding.task",
+                    span_attributes(
+                        workflow_run_id=str(request.workflow_run_id),
+                        step_name=request.step_name,
+                        attempt=request.attempt,
+                        workspace_id=str(workspace_context.workspace_id) if workspace_context else None,
+                        correlation_id=request.correlation_id,
+                    ),
+                ):
+                    agent_result = self._runtime.invoke(context)
+            else:
+                agent_result = self._runtime.invoke(context)
         except AgentInvocationError as exc:
             return StepExecutionResult(
-                outcome=(
-                    StepExecutorOutcome.TRANSIENT_ERROR
-                    if exc.retryable
-                    else StepExecutorOutcome.PERMANENT_ERROR
-                ),
+                outcome=(StepExecutorOutcome.TRANSIENT_ERROR if exc.retryable else StepExecutorOutcome.PERMANENT_ERROR),
                 error_code=exc.error_code,
                 error_message=str(exc),
                 details={"error_code": exc.error_code, "retryable": exc.retryable},
@@ -318,10 +402,29 @@ class SimulatedAgentStepExecutor(StepExecutorPort):
                 error_message=str(exc),
             )
         if agent_name is AgentName.TESTING and agent_result.test_result is not None:
-            if not agent_result.test_result.passed:
+            test_outcome = agent_result.test_result.outcome or ("PASS" if agent_result.test_result.passed else "FAIL")
+            if test_outcome == "FAIL":
                 return StepExecutionResult(
                     outcome=StepExecutorOutcome.NEEDS_CORRECTION,
                     error_code="TESTS_FAILED",
+                    feedback=agent_result.test_result.summary,
+                    artifacts=tuple(produced_artifacts),
+                    external_references=tuple(produced_refs),
+                    details=details,
+                )
+            if test_outcome == "BLOCKED":
+                return StepExecutionResult(
+                    outcome=StepExecutorOutcome.NEEDS_CLARIFICATION,
+                    error_code="TESTS_BLOCKED",
+                    feedback=agent_result.test_result.summary,
+                    artifacts=tuple(produced_artifacts),
+                    external_references=tuple(produced_refs),
+                    details=details,
+                )
+            if test_outcome == "ERROR":
+                return StepExecutionResult(
+                    outcome=StepExecutorOutcome.TRANSIENT_ERROR,
+                    error_code="TESTS_ERROR",
                     feedback=agent_result.test_result.summary,
                     artifacts=tuple(produced_artifacts),
                     external_references=tuple(produced_refs),
@@ -333,6 +436,19 @@ class SimulatedAgentStepExecutor(StepExecutorPort):
                     outcome=StepExecutorOutcome.NEEDS_CORRECTION,
                     error_code="CHANGES_REQUESTED",
                     feedback=agent_result.review_report.summary,
+                    artifacts=tuple(produced_artifacts),
+                    external_references=tuple(produced_refs),
+                    details=details,
+                )
+        if agent_name is AgentName.PR and self._workspace_port is not None and agent_result.status is AgentStatus.OK:
+            try:
+                self._workspace_port.complete_workspace(request.workflow_run_id)
+            except Exception as exc:
+                error_code = str(getattr(exc, "error_code", type(exc).__name__))
+                return StepExecutionResult(
+                    outcome=StepExecutorOutcome.TRANSIENT_ERROR,
+                    error_code=error_code[:100],
+                    error_message=str(exc)[:500],
                     artifacts=tuple(produced_artifacts),
                     external_references=tuple(produced_refs),
                     details=details,
