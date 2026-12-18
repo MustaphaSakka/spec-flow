@@ -121,9 +121,9 @@ Règles communes :
 |---|---|
 | **Responsabilité** | Réviser le diff au regard de la spécification, du plan et des preuves ; détecter écarts, risques, problèmes de qualité ou de sécurité. |
 | **Entrées** | Spécification, plan, diff complet, preuves de tests, politiques du dépôt. |
-| **Sorties** | `REVIEW_REPORT` : constats (`file`, `line`, `severity`, `category`, `message`, `blocking`), conclusion `PASS` ou `CHANGES_REQUESTED`, éléments manquants. |
-| **Outils autorisés** | `artifact.read`, `repo.read`. (Ré-exécution de tests non autorisée : passer par Testing Agent.) |
-| **Limites** | Aucune modification de code ; doit être une invocation indépendante de celle du Coding Agent ; toute anomalie bloquante impose `CHANGES_REQUESTED`. |
+| **Sorties** | `REVIEW_REPORT` structuré (`review@v1`) : `status` `APPROVED`/`CHANGES_REQUESTED`/`BLOCKED`/`ERROR`, `summary`, `reviewed_commit_sha`, `findings` (sévérité, catégorie, fichier/plage de lignes, description, recommandation, preuves, `blocking`), `evidence_refs`. |
+| **Outils autorisés** | `artifact.read`, `repo.read` uniquement (lecture seule ; aucun outil d'écriture, de commit, de commande, de push, GitHub ou credential). |
+| **Limites** | Aucune modification de code ; invocation indépendante de celle du Coding Agent ; `APPROVED` exige le SHA exact du commit courant et une preuve `TEST` `PASS` sur ce commit ; toute finding bloquante ou incohérence impose `CHANGES_REQUESTED`/`BLOCKED`/`ERROR`. |
 
 ### 2.8 PR Agent
 
@@ -131,9 +131,9 @@ Règles communes :
 |---|---|
 | **Responsabilité** | Préparer et faire créer la Pull Request documentée une fois toutes les portes satisfaites. |
 | **Entrées** | Références des artefacts (Issue, PRD, Specification, Plan, Evidence, ReviewReport), approbations obtenues, branche/commit, modèle de description PR. |
-| **Sorties** | `PULL_REQUEST_DESCRIPTION` + `PullRequestRequest` : titre, description SDD (résumé, exigences couvertes, tests, risques, approbations, liens artefacts), cible branche/commit. |
-| **Outils autorisés** | `artifact.read`, `github.pr.create` (via l'adaptateur Repository, idempotent). |
-| **Limites** | Ne crée pas de PR si une porte requise échoue ou si une approbation manque/expire ; ne fusionne jamais, ne force-push jamais, ne ferme pas de PR. |
+| **Sorties** | `PullRequestProposal` (`pull_request@v1`) : titre, corps SDD (résumé, références d'artefacts/tâches/tests/preuves, décisions d'architecture, commit), branches source/base, SHA du commit, résumé et références validées contre le contexte. |
+| **Outils autorisés** | `artifact.read`, `repo.read` uniquement. L'agent PR n'appelle jamais GitHub ; l'orchestrateur invoque le port GitHub contrôlé après approbation humaine liée au hash de la proposition. |
+| **Limites** | Ne crée pas de PR si une porte requise échoue ou si une approbation manque/est obsolète ; aucune référence inventée ; ne fusionne jamais, ne force-push jamais, ne ferme pas de PR ; aucun secret dans la proposition. |
 
 ## 3. Matrice synthétique
 
@@ -186,3 +186,10 @@ L'agent concerné retourne `NEEDS_CLARIFICATION` avec des questions ciblées ; l
 - **Testing Agent** (`testing@v1`) : planifie uniquement un sous-ensemble de commandes autorisées, exécute via `TestingToolbox` (workspace en lecture seule), analyse séparément avec le LLM et construit `TEST`/`EVIDENCE` depuis les résultats réels. Le statut `PASS/FAIL/BLOCKED/ERROR` est calculé depuis la sandbox/quality_review, jamais déclaré par le LLM ; un code 0 sans marqueur est `BLOCKED`. `AgentTestResult.outcome` propage le statut à l'orchestrateur.
 - **Prompt et traçabilité** : `coding_v1.md` et `testing_v1.md` versionnés dans le dépôt ; `AgentInvocationMetadata` agrège les appels LLM de la boucle (tokens/coût/latence/tentatives). Spans `coding.task` et `sandbox.execute`/`testing.run`/`testing.result`.
 - **Boucle** : échec de test (`FAIL`) → `NEEDS_CORRECTION` (`TESTING→IMPLEMENTING`), limite de corrections MVP-1 conservée (3 par défaut, configurable), escalade `ITERATIONS_EXHAUSTED` en conservant preuves/feedback/commits. `BLOCKED` escalade sans accuser le code ; `ERROR` est transitoire borné.
+
+
+## 6. Implémentation MVP-5 — Review et PR réels
+
+- Prompts versionnés `review_v1.md` et `pull_request_v1.md` dans `src/specflow/agent_execution/prompts/` ; contrats Pydantic stricts `ReviewReportOutput` et `PullRequestProposalOutput` dans `execution_contracts.py` ; implémentations `ReviewAgent` et `PullRequestAgent` dans `mvp5_agents.py` (lecture seule, sans boîte à outils, sans accès Git/DB/GitHub/réseau).
+- Le contexte borné est enrichi de `workspace_diff` (diff Git borné/expurgé) et de `evidence` (`TEST`/`EVIDENCE` issus de `quality_review` avec SHA, hash, outcome), toujours dans `<untrusted_context>` ; toute injection de prompt y reste une donnée inerte et les motifs ressemblant à des secrets sont expurgés.
+- Roster hybride : `include_review_pr=True` (mode MVP-5) remplace les simulations par les agents réels ; les modes MVP-1..4 conservent le roster précédent pour la non-régression.

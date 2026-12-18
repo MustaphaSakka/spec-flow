@@ -32,6 +32,7 @@ from ..domain.value_objects import (
     DecisionOutcome,
     GateType,
     OperatorPrincipal,
+    PullRequestProposal,
     validate_comment,
 )
 from .contracts import (
@@ -46,6 +47,8 @@ from .contracts import (
     CreateApprovalResult,
     DecideApprovalCommand,
     DecideApprovalResult,
+    PrApprovalStateView,
+    PullRequestProposalContract,
     StoredApprovalCommand,
 )
 from .ports import (
@@ -94,8 +97,17 @@ def _request_hash(request: ApprovalRequest) -> str:
             "policy_version": request.policy_version,
             "idempotency_key": request.idempotency_key,
             "correlation_id": request.correlation_id,
+            "proposal": request.proposal.to_payload() if request.proposal is not None else None,
         }
     )
+
+
+def _proposal_contract(proposal: PullRequestProposal | None) -> PullRequestProposalContract | None:
+    if proposal is None:
+        return None
+    payload = proposal.to_payload()
+    payload.pop("schema_version", None)
+    return PullRequestProposalContract.model_validate(payload)
 
 
 def _request_view(request: ApprovalRequest) -> ApprovalRequestView:
@@ -121,6 +133,8 @@ def _request_view(request: ApprovalRequest) -> ApprovalRequestView:
         idempotency_key=request.idempotency_key,
         created_at=request.created_at,
         decided_at=request.decided_at,
+        proposal=_proposal_contract(request.proposal),
+        proposal_hash=request.proposal_hash,
     )
 
 
@@ -232,6 +246,13 @@ class HumanApprovalService:
                             "artifact_id": str(request.target.artifact_id) if request.target else None,
                             "artifact_version": request.target.version if request.target else None,
                             "content_hash": request.target.content_hash if request.target else None,
+                            "proposal_hash": request.proposal_hash,
+                            "repository_full_name": (
+                                request.proposal.repository_full_name if request.proposal else None
+                            ),
+                            "source_branch": request.proposal.source_branch if request.proposal else None,
+                            "base_branch": request.proposal.base_branch if request.proposal else None,
+                            "commit_sha": request.proposal.commit_sha if request.proposal else None,
                         },
                     )
                 )
@@ -275,6 +296,8 @@ class HumanApprovalService:
                 request = uow.get_request(command.request_id, for_update=True)
                 if request is None:
                     raise ApprovalRequestNotFoundError(f"approval request {command.request_id} not found")
+                if request.gate_type is GateType.PR and principal.operator_id == request.requested_by:
+                    raise UnauthorizedOperatorError("an agent or requester cannot self-approve a PR gate")
                 if not principal.can_decide(request.gate_type):
                     self._logger.warning(
                         "approval_decision_unauthorized",
@@ -288,6 +311,8 @@ class HumanApprovalService:
                     )
                 span.set_attribute("gate_type", request.gate_type.value)
                 span.set_attribute("workflow_run_id", str(request.workflow_run_id))
+                if request.proposal_hash is not None:
+                    span.set_attribute("proposal_hash", request.proposal_hash)
                 cached = uow.get_command(command.idempotency_key)
                 if cached is not None:
                     self._validate_cached_command(cached, command_type="DecideApproval", payload_hash=payload_hash)
@@ -334,6 +359,10 @@ class HumanApprovalService:
                             "operator_roles": list(decision.operator_roles),
                             "comment": decision.comment,
                             "decision_id": str(decision.id),
+                            "proposal_hash": request.proposal_hash,
+                            "commit_sha": request.proposal.commit_sha if request.proposal else None,
+                            "source_branch": request.proposal.source_branch if request.proposal else None,
+                            "base_branch": request.proposal.base_branch if request.proposal else None,
                         },
                     )
                 )
@@ -472,6 +501,36 @@ class HumanApprovalService:
             uow.rollback()
             raise
 
+    def list_pr_approvals(self, workflow_run_id: UUID) -> list[PrApprovalStateView]:
+        """État des demandes PR persistées pour un workflow (lecture technique pour l'orchestration PR)."""
+        uow = self._uow_factory.create()
+        uow.begin()
+        try:
+            requests = uow.list_requests_for_workflow(workflow_run_id)
+            states: list[PrApprovalStateView] = []
+            for request in requests:
+                if request.gate_type is not GateType.PR or request.proposal is None:
+                    continue
+                decision = uow.get_decision(request.id)
+                states.append(
+                    PrApprovalStateView(
+                        request_id=request.id,
+                        workflow_run_id=request.workflow_run_id,
+                        status=request.status,
+                        proposal=_proposal_contract(request.proposal)
+                        or PullRequestProposalContract.model_validate(request.proposal.to_payload()),
+                        proposal_hash=request.proposal.content_hash(),
+                        requested_by=request.requested_by,
+                        decided_by=decision.operator_id if decision is not None else None,
+                        decided_at=request.decided_at,
+                    )
+                )
+            uow.commit()
+            return states
+        except Exception:
+            uow.rollback()
+            raise
+
     def get_decision_context(self, request_ref: str) -> ApprovalDecisionContextView | None:
         """Contexte decision + cible pour le pont M2 (lecture technique, sans autorisation opérateur)."""
         try:
@@ -524,6 +583,16 @@ class HumanApprovalService:
 
     def _build_request(self, command: CreateApprovalRequestCommand, now: datetime) -> ApprovalRequest:
         target: ArtifactTarget | None = None
+        proposal: PullRequestProposal | None = None
+        if command.proposal is not None:
+            if command.gate_type is not GateType.PR:
+                raise InvalidApprovalRequestError("only PR gate approval requests may bind a PR proposal")
+            proposal_payload = command.proposal.model_dump(mode="json")
+            proposal_payload["schema_version"] = "1"
+            proposal = PullRequestProposal.from_payload(proposal_payload)
+            expected_hash = proposal.content_hash()
+            if command.proposal_hash is not None and command.proposal_hash != expected_hash:
+                raise InvalidApprovalRequestError("PR proposal hash does not match proposal content")
         if command.gate_type in (GateType.SPEC, GateType.PLAN):
             required = (
                 command.scope_id,
@@ -553,6 +622,8 @@ class HumanApprovalService:
                 schema_version=command.schema_version,
             )
         else:
+            if proposal is None and command.proposal_hash is not None:
+                raise InvalidApprovalRequestError("PR proposal hash requires a PR proposal")
             if any(
                 item is not None
                 for item in (
@@ -579,6 +650,7 @@ class HumanApprovalService:
             idempotency_key=command.idempotency_key,
             correlation_id=command.correlation_id,
             created_at=now,
+            proposal=proposal,
         )
         return ApprovalRequest(
             id=request.id,
@@ -595,6 +667,7 @@ class HumanApprovalService:
             created_at=request.created_at,
             decided_at=request.decided_at,
             request_hash=_request_hash(request),
+            proposal=request.proposal,
         )
 
     def _resolve_principal(self, operator_id: str) -> OperatorPrincipal:

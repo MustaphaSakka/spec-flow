@@ -130,7 +130,14 @@ def test_migrations_apply_downgrade_and_reapply_on_blank_database(migrated_engin
     inspector = inspect(migrated_engine)
     assert "github_integration" in inspector.get_schema_names()
     tables = set(inspector.get_table_names(schema="github_integration"))
-    assert tables == {"registered_repositories", "issue_intakes", "webhook_deliveries", "outbox_events"}
+    assert tables == {
+        "registered_repositories",
+        "issue_intakes",
+        "webhook_deliveries",
+        "outbox_events",
+        "pull_requests",
+        "pull_request_events",
+    }
 
     unique_names = {
         constraint["name"]

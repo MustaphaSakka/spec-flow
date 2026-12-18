@@ -34,6 +34,7 @@ Chaque décision structurante est consignée dans un ADR : **contexte**, **déci
 | [ADR-0026](0026-mvp-2-approbations-humaines-persistees-identite-locale.md) | MVP-2 : approbations humaines persistées minimales et identité locale | Accepté (MVP-2) | MVP, human_approval, sécurité |
 | [ADR-0027](0027-mvp-3-cognitive-agents-llm-gateway.md) | MVP-3 : agents cognitifs derrière LlmGateway et fournisseur OpenAI-compatible configurable | Accepté (MVP-3) | MVP, LLM, agents |
 | [ADR-0028](0028-mvp-4-workspace-sandbox-coding-testing.md) | MVP-4 : workspace Git isolé, sandbox conteneurisée durcie, agents Coding/Testing réels | Accepté (MVP-4) | MVP, workspace, sandbox, code |
+| [ADR-0029](0029-mvp-5-review-pr-github-outbound.md) | MVP-5 : Review/PR réels, approbation liée à la proposition et livraison GitHub contrôlée | Accepté (MVP-5, validation réelle GitHub différée) | MVP, Review, PR, GitHub App, approbation |
 
 ## Conventions
 

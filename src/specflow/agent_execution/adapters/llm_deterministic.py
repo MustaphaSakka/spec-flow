@@ -230,6 +230,134 @@ def deterministic_structured_output(request: LlmRequest) -> dict[str, Any]:
             "command_ids": command_ids,
             "rationale": "Run the first configured allowed test command deterministically.",
         }
+    if agent is AgentName.REVIEW:
+        context = _context_payload(request)
+        raw_workspace = context.get("workspace")
+        workspace = raw_workspace if isinstance(raw_workspace, dict) else {}
+        head = str(workspace.get("head_commit_sha") or workspace.get("base_commit_sha") or ("0" * 40))
+        raw_evidence = context.get("evidence", [])
+        evidence_items = (
+            [item for item in raw_evidence if isinstance(item, dict)] if isinstance(raw_evidence, list) else []
+        )
+        evidence_refs = [
+            str(item.get("external_id")) for item in evidence_items if isinstance(item.get("external_id"), str)
+        ]
+        test_items = [
+            item
+            for item in evidence_items
+            if item.get("kind") == "TEST" and str(item.get("commit_sha", "")).lower() == head.lower()
+        ]
+        failed = [item for item in test_items if item.get("outcome") == "FAIL"]
+        passed = [item for item in test_items if item.get("outcome") == "PASS"]
+        if failed:
+            return {
+                "status": "CHANGES_REQUESTED",
+                "summary": f"Deterministic review requests changes for workflow {workflow_id} commit {head}",
+                "reviewed_commit_sha": head,
+                "findings": [
+                    {
+                        "severity": "BLOCKER",
+                        "category": "tests",
+                        "file_path": "tests",
+                        "line_start": 1,
+                        "line_end": 1,
+                        "description": "Deterministic test evidence reports a failure on the reviewed commit.",
+                        "recommendation": "Fix the failing behavior and rerun the test suite on a new commit.",
+                        "evidence_refs": evidence_refs[:5],
+                        "blocking": True,
+                    }
+                ],
+                "evidence_refs": evidence_refs,
+                "confidence": "HIGH",
+            }
+        if passed:
+            return {
+                "status": "APPROVED",
+                "summary": f"Deterministic review approved commit {head} for workflow {workflow_id}",
+                "reviewed_commit_sha": head,
+                "findings": [],
+                "evidence_refs": evidence_refs,
+                "confidence": "HIGH",
+            }
+        return {
+            "status": "ERROR",
+            "summary": f"No passing test evidence is available for commit {head}",
+            "reviewed_commit_sha": head,
+            "findings": [],
+            "evidence_refs": [],
+            "confidence": "LOW",
+        }
+    if agent is AgentName.PR:
+        context = _context_payload(request)
+        raw_workspace = context.get("workspace")
+        workspace = raw_workspace if isinstance(raw_workspace, dict) else {}
+        head = str(workspace.get("head_commit_sha") or ("0" * 40))
+        branch = str(workspace.get("branch_name") or f"specflow/{workflow_id}")
+        base_branch = str(workspace.get("base_branch") or "main")
+        raw_artifacts = context.get("artifacts", [])
+        artifacts = (
+            [item for item in raw_artifacts if isinstance(item, dict)] if isinstance(raw_artifacts, list) else []
+        )
+        artifact_refs = [str(item.get("artifact_id")) for item in artifacts if item.get("artifact_id")]
+        task_refs = [
+            str(item.get("artifact_id"))
+            for item in artifacts
+            if item.get("artifact_type") == "TASK" and item.get("artifact_id")
+        ]
+        decisions: list[str] = []
+        for item in artifacts:
+            if item.get("artifact_type") != "ARCHITECTURE_DOCUMENT":
+                continue
+            content = item.get("content") if isinstance(item.get("content"), dict) else {}
+            raw_decisions = content.get("decisions", []) if isinstance(content, dict) else []
+            if isinstance(raw_decisions, list):
+                for decision in raw_decisions:
+                    if isinstance(decision, dict) and isinstance(decision.get("title"), str):
+                        decisions.append(decision["title"])
+        raw_evidence = context.get("evidence", [])
+        evidence_items = (
+            [item for item in raw_evidence if isinstance(item, dict)] if isinstance(raw_evidence, list) else []
+        )
+        test_refs = [
+            str(item.get("external_id"))
+            for item in evidence_items
+            if item.get("kind") == "TEST" and isinstance(item.get("external_id"), str)
+        ]
+        proof_refs = [
+            str(item.get("external_id"))
+            for item in evidence_items
+            if item.get("kind") == "EVIDENCE" and isinstance(item.get("external_id"), str)
+        ]
+        issue_number = context.get("issue_number") or 0
+        title = f"SpecFlow change for issue #{issue_number}"
+        body = (
+            "## SpecFlow Pull Request Proposal\n\n"
+            f"- Issue: #{issue_number}\n"
+            f"- Workflow: `{workflow_id}`\n"
+            f"- Branch: `{branch}` -> `{base_branch}`\n"
+            f"- Commit: `{head}`\n"
+            f"- Artifacts: {len(artifact_refs)}\n"
+            f"- Tasks: {len(task_refs)}\n"
+            f"- Tests: {len(test_refs)}\n"
+            f"- Evidence: {len(proof_refs)}\n\n"
+            "Prepared deterministically from persisted SDD artifacts and test evidence; "
+            "no GitHub API call was made by the PR agent."
+        )
+        return {
+            "title": title[:200],
+            "body": body[:16000],
+            "head_branch": branch,
+            "base_branch": base_branch,
+            "commit_sha": head,
+            "summary": f"Deterministic PR proposal for workflow {workflow_id} commit {head}",
+            "issue_reference": f"issue:#{issue_number}",
+            "artifact_references": artifact_refs or [f"workflow:{workflow_id}"],
+            "task_references": task_refs or [f"workflow:{workflow_id}"],
+            "test_references": test_refs or [f"test:{workflow_id}"],
+            "evidence_references": proof_refs or [f"evidence:{workflow_id}"],
+            "architecture_decisions": decisions[:20],
+            "confidence": "HIGH",
+        }
     raise LlmStructuredOutputError(f"no deterministic structured output for agent {agent.value}")
 
 

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from datetime import datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -83,4 +83,20 @@ class EvidenceBundleView(_ContractModel):
     commit_sha: str
     bundle_hash: str
     bundle: dict[str, Any]
+    created_at: datetime
+
+
+class ReviewReportView(_ContractModel):
+    id: UUID
+    workflow_run_id: UUID
+    workflow_step_id: UUID
+    attempt: int = Field(ge=1)
+    status: Literal["APPROVED", "CHANGES_REQUESTED", "BLOCKED", "ERROR"]
+    summary: str
+    reviewed_commit_sha: str
+    findings: tuple[dict[str, Any], ...] = ()
+    evidence_refs: tuple[str, ...] = ()
+    proposal: dict[str, Any] | None = None
+    proposal_hash: str | None = None
+    invocation: dict[str, Any] | None = None
     created_at: datetime

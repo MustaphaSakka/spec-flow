@@ -64,6 +64,7 @@ from .llm import (
     llm_generation_config,
 )
 from .mvp4 import Mvp4Components, Mvp4Config, build_mvp4_components
+from .mvp5 import Mvp5Components, Mvp5Config, build_mvp5_components
 
 
 @dataclass(frozen=True, slots=True)
@@ -76,6 +77,7 @@ class MvpScenarioConfig:
     simulated_approvals_enabled: bool = False
     agent_mode: Literal["simulated", "cognitive"] = "simulated"
     mvp4: Mvp4Config | None = None
+    mvp5: Mvp5Config | None = None
     testing_failures: int = 0
     review_changes_requested: int = 0
     product_validation_failures: int = 0
@@ -100,6 +102,11 @@ class MvpScenarioConfig:
             raise ValueError("agent_mode must be 'simulated' or 'cognitive'")
         if self.mvp4 is not None and self.agent_mode != "cognitive":
             raise ValueError("mvp4 execution requires agent_mode='cognitive'")
+        if self.mvp5 is not None:
+            if self.agent_mode != "cognitive" or self.mvp4 is None:
+                raise ValueError("mvp5 requires agent_mode='cognitive' and mvp4 execution config")
+            if self.simulated_approvals_enabled:
+                raise ValueError("mvp5 requires persisted human approvals (simulated_approvals_enabled=False)")
 
 
 @dataclass(frozen=True)
@@ -116,6 +123,7 @@ class MvpRuntime:
     llm_gateway: LlmGateway | None = None
     prompt_registry: PromptRegistry | None = None
     mvp4_components: Mvp4Components | None = None
+    mvp5_components: Mvp5Components | None = None
 
 
 @dataclass(frozen=True)
@@ -219,6 +227,7 @@ def build_mvp_runtime(
             testing_toolbox=mvp4_components.testing_toolbox if mvp4_components is not None else None,
             coding_config=active_config.mvp4.coding if active_config.mvp4 is not None else None,
             testing_config=active_config.mvp4.testing if active_config.mvp4 is not None else None,
+            include_review_pr=active_config.mvp5 is not None,
         )
     else:
         agents = default_simulated_agents(simulated_behavior)
@@ -229,7 +238,8 @@ def build_mvp_runtime(
         workspace_port=mvp4_components.workspace_step_port if mvp4_components is not None else None,
         tracer=runtime_tracer,
     )
-    step_executor: StepExecutorPort = executor if executor is not None else simulated_executor
+    base_step_executor: StepExecutorPort = executor if executor is not None else simulated_executor
+    step_executor: StepExecutorPort = base_step_executor
 
     approval_processor: SimulatedApprovalProcessor | None = None
     approval_port: WorkflowApprovalPortAdapter | None = None
@@ -285,6 +295,27 @@ def build_mvp_runtime(
         )
         approval_outbox_enabled = True
 
+    mvp5_components: Mvp5Components | None = None
+    if active_config.mvp5 is not None:
+        if active_config.mvp4 is None or mvp4_components is None:
+            raise ValueError("mvp5 runtime requires mvp4 execution components")
+        mvp5_components = build_mvp5_components(
+            engine=engine,
+            config=active_config.mvp5,
+            mvp4_config=active_config.mvp4,
+            pr_gate_enabled=active_config.pr_gate_enabled,
+            mvp4_components=mvp4_components,
+            runtime=agent_runtime,
+            base_executor=base_step_executor,
+            sdd=sdd_port,
+            human_approval_service=service,
+            clock=runtime_clock,
+            id_generator=runtime_ids,
+            logger=runtime_logger,
+            metrics=runtime_metrics,
+            tracer=runtime_tracer,
+        )
+        step_executor = mvp5_components.step_executor
     workflow_config = WorkflowConfig(
         profile_key=active_config.profile_key,
         profile_version=active_config.profile_version,
@@ -326,6 +357,7 @@ def build_mvp_runtime(
         llm_gateway=effective_gateway if active_config.agent_mode == "cognitive" else None,
         prompt_registry=effective_prompts if active_config.agent_mode == "cognitive" else None,
         mvp4_components=mvp4_components,
+        mvp5_components=mvp5_components,
     )
 
 

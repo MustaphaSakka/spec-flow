@@ -55,6 +55,15 @@ class GitBackendPort(Protocol):
 
     def current_head(self, workspace_path: Path) -> str: ...
 
+    def diff_range(
+        self,
+        workspace_path: Path,
+        base_commit_sha: str,
+        head_commit_sha: str,
+        *,
+        max_chars: int,
+    ) -> str: ...
+
 
 class CodeRepositoryUnitOfWork(Protocol):
     def begin(self) -> None: ...

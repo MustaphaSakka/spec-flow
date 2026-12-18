@@ -44,17 +44,37 @@ approval_requests = Table(
     Column("request_hash", String(71), nullable=False),
     Column("created_at", DateTime(timezone=True), nullable=False),
     Column("decided_at", DateTime(timezone=True), nullable=True),
+    Column("proposal_repository_full_name", String(200), nullable=True),
+    Column("proposal_source_branch", String(255), nullable=True),
+    Column("proposal_base_branch", String(255), nullable=True),
+    Column("proposal_commit_sha", String(64), nullable=True),
+    Column("proposal_title", String(256), nullable=True),
+    Column("proposal_body", Text, nullable=True),
+    Column("proposal", JSONB(none_as_null=True), nullable=True),
+    Column("proposal_hash", String(71), nullable=True),
     UniqueConstraint("idempotency_key", name="uq_approval_requests_idempotency_key"),
     CheckConstraint("gate_type IN ('SPEC', 'PLAN', 'PR')", name="ck_approval_requests_gate_type"),
     CheckConstraint("status IN ('PENDING', 'APPROVED', 'REJECTED')", name="ck_approval_requests_status"),
     CheckConstraint(
         "(gate_type = 'PR' AND scope_id IS NULL AND artifact_id IS NULL AND artifact_type IS NULL "
         "AND artifact_version IS NULL AND artifact_version_id IS NULL AND content_hash IS NULL "
-        "AND schema_version IS NULL) OR (gate_type IN ('SPEC', 'PLAN') AND scope_id IS NOT NULL "
-        "AND artifact_id IS NOT NULL AND artifact_type = CASE gate_type WHEN 'SPEC' "
-        "THEN 'FUNCTIONAL_SPECIFICATION' ELSE 'IMPLEMENTATION_PLAN' END AND artifact_version > 0 "
-        "AND artifact_version_id IS NOT NULL AND content_hash IS NOT NULL AND content_hash ~ '^sha256:[0-9a-f]{64}$' "
-        "AND schema_version > 0)",
+        "AND schema_version IS NULL AND ("
+        "(proposal_hash IS NULL AND proposal IS NULL AND proposal_repository_full_name IS NULL "
+        "AND proposal_source_branch IS NULL AND proposal_base_branch IS NULL "
+        "AND proposal_commit_sha IS NULL AND proposal_title IS NULL AND proposal_body IS NULL) OR "
+        "(proposal_hash ~ '^sha256:[0-9a-f]{64}$' AND proposal IS NOT NULL "
+        "AND proposal_repository_full_name IS NOT NULL AND proposal_source_branch IS NOT NULL "
+        "AND proposal_base_branch IS NOT NULL "
+        "AND proposal_commit_sha ~ '^[0-9a-f]{40}([0-9a-f]{24})?$' "
+        "AND proposal_title IS NOT NULL AND length(btrim(proposal_title)) > 0 "
+        "AND proposal_body IS NOT NULL AND length(btrim(proposal_body)) > 0))) OR "
+        "(gate_type IN ('SPEC', 'PLAN') AND scope_id IS NOT NULL AND artifact_id IS NOT NULL "
+        "AND artifact_type = CASE gate_type WHEN 'SPEC' THEN 'FUNCTIONAL_SPECIFICATION' "
+        "ELSE 'IMPLEMENTATION_PLAN' END AND artifact_version > 0 AND artifact_version_id IS NOT NULL "
+        "AND content_hash IS NOT NULL AND content_hash ~ '^sha256:[0-9a-f]{64}$' AND schema_version > 0 "
+        "AND proposal_hash IS NULL AND proposal IS NULL AND proposal_repository_full_name IS NULL "
+        "AND proposal_source_branch IS NULL AND proposal_base_branch IS NULL "
+        "AND proposal_commit_sha IS NULL AND proposal_title IS NULL AND proposal_body IS NULL)",
         name="ck_approval_requests_target_shape",
     ),
     CheckConstraint(

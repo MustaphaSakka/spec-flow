@@ -8,7 +8,7 @@ from typing import Any, Protocol
 from uuid import UUID
 
 from ..domain.value_objects import SandboxExecutionPolicy, TestCommandDefinition
-from .contracts import SandboxExecutionRequest, SandboxExecutionResult, TestRunResult
+from .contracts import ReviewReportView, SandboxExecutionRequest, SandboxExecutionResult, TestRunResult
 
 
 @dataclass(frozen=True, slots=True)
@@ -72,6 +72,14 @@ class QualityReviewUnitOfWork(Protocol):
     def save_test_run(
         self, result: TestRunResult, *, idempotency_key: str, policy_version: str, bundle: dict[str, Any]
     ) -> None: ...
+    def get_review_report(
+        self, workflow_run_id: UUID, workflow_step_id: UUID, attempt: int
+    ) -> ReviewReportView | None: ...
+    def insert_review_report(self, report: ReviewReportView) -> None: ...
+    def list_review_reports(self, workflow_run_id: UUID) -> list[ReviewReportView]: ...
+    def find_latest_approved_review_report(
+        self, workflow_run_id: UUID, commit_sha: str | None = None
+    ) -> ReviewReportView | None: ...
 
 
 class QualityReviewUnitOfWorkFactory(Protocol):

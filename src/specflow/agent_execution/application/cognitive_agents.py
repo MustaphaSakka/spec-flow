@@ -129,6 +129,8 @@ def _untrusted_payload(context: AgentContext, extra_context: dict[str, Any] | No
         "issue": context.issue.model_dump(mode="json") if context.issue is not None else None,
         "artifacts": artifacts,
         "workspace": context.workspace.model_dump(mode="json") if context.workspace is not None else None,
+        "workspace_diff": context.workspace_diff,
+        "evidence": [item.model_dump(mode="json") for item in context.evidence],
         "extra": extra_context or {},
         "feedback": context.feedback,
     }

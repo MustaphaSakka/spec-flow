@@ -48,10 +48,22 @@ class RegisteredRepository:
     activation_label: LabelName
     active: bool
     policy_version: str
+    push_remote_url: str | None = None
+    pr_enabled: bool = True
 
     def __post_init__(self) -> None:
         if not isinstance(self.active, bool):
             raise InvalidValueError("active must be a boolean")
+        if not isinstance(self.pr_enabled, bool):
+            raise InvalidValueError("pr_enabled must be a boolean")
+        if self.push_remote_url is not None:
+            if (
+                not isinstance(self.push_remote_url, str)
+                or not self.push_remote_url
+                or len(self.push_remote_url) > 1000
+                or any(ord(ch) < 32 for ch in self.push_remote_url)
+            ):
+                raise InvalidValueError("push_remote_url must be a safe bounded location")
         if not isinstance(self.policy_version, str) or not 1 <= len(self.policy_version) <= 50:
             raise InvalidValueError("policy_version must be a string of length 1..50")
         if not isinstance(self.activation_label, LabelName):

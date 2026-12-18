@@ -59,6 +59,18 @@ _COGNITIVE_PROMPT_FILES: dict[AgentName, tuple[str, str, str, str]] = {
         "testing_plan_output",
         "Exécution et analyse des tests dans la sandbox",
     ),
+    AgentName.REVIEW: (
+        "v1",
+        "review_v1.md",
+        "review_report_output",
+        "Revue de code en lecture seule du commit testé",
+    ),
+    AgentName.PR: (
+        "v1",
+        "pull_request_v1.md",
+        "pull_request_proposal_output",
+        "Préparation d'une proposition de Pull Request liée aux artefacts et preuves",
+    ),
 }
 
 

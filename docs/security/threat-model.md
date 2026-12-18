@@ -170,3 +170,9 @@ Forme : entrées append-only, numérotées et chaînées (`previousHash` → `en
 3. Identifier l'étendue via traces corrélées (`workflow_run_id`, `invocation_id`) et audit.
 4. Corriger et renforcer la politique ; documenter dans un post-mortem.
 5. Vérifier l'intégrité des artefacts (hashes) et du journal d'audit ; signaler toute PR suspecte (fermeture manuelle).
+
+## MVP-5 — GitHub App sortante et secrets
+
+- La clé privée GitHub App et les jetons d'installation ne sont jamais stockés dans PostgreSQL, les logs, les prompts, les traces OTel, les artefacts ou les workspaces. La clé est fournie par `SPECFLOW_GITHUB_APP_*`/gestionnaire de secrets ; les jetons sont en cache mémoire uniquement, avec expiration et marge de rafraîchissement, et jamais inclus dans les messages d'erreur ou attributs de span.
+- Permissions minimales `metadata: read`, `contents: write`, `pull_requests: write` ; aucune méthode de fusion, fermeture ou approbation de PR n'existe dans l'adaptateur. Le push est limité à une branche contrôlée `specflow/<workflow-run-id>` non protégée, sans force, vers un dépôt de l'allowlist, avec vérification du SHA distant avant/après.
+- Les réponses HTTP GitHub sont traitées comme des données non fiables et normalisées en codes d'erreur ; en cas de réponse ambiguë (timeout/5xx après création), la PR distante est relue avant toute nouvelle création pour éviter les doublons. Aucun test réel contre GitHub.com ni dépôt métier n'est exécuté sans opt-in et autorisation explicites.

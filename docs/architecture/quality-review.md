@@ -25,3 +25,10 @@ Bounded context `quality_review` (`src/specflow/quality_review/`, schéma Postgr
 - `tests/unit/quality_review/test_sandbox_policy_and_docker.py` (exécuté, sans Docker réel) : politique, refus secrets/rôles, drapeaux de durcissement Docker, erreurs/timeouts, sandbox déterministe.
 - `tests/integration/test_postgres_mvp_4_execution.py` (exécuté sans Docker) : classification, idempotence, preuves PostgreSQL, workspace non propre.
 - Test Docker réel opt-in `test_mvp4_docker_sandbox_opt_in_real_execution` dans le même module : **skippé par défaut** (`SPECFLOW_SANDBOX_DOCKER_TESTS=1`, `SPECFLOW_SANDBOX_TEST_IMAGE`) et non exécuté dans cette phase.
+
+
+## 12. MVP-5 — rapports de revue persistants
+
+- Table `review_reports` (même migration `0008_mvp_5_review_pr_github`) : `workflow_run_id`, `workflow_step_id`, `attempt`, `status APPROVED/CHANGES_REQUESTED/BLOCKED/ERROR`, `summary`, `reviewed_commit_sha`, `findings` JSONB, `evidence_refs` JSONB, `proposal`/`proposal_hash` (proposition PR préparée après revue approuvée), `invocation` JSONB, unique `(workflow_run_id, workflow_step_id, attempt)`.
+- L'agent Review réel (`review@v1`) vérifie le SHA revu, l'absence de finding pour `APPROVED` et la présence d'une preuve `TEST` `PASS` sur exactement le commit courant ; l'agent PR (`pull_request@v1`) prépare la proposition en lecture seule avec références strictement issues du contexte. Les rapports sont enregistrés via `QualityReviewService.record_review_report` (idempotent) et relus par l'étape `create_pr`.
+- Limites : preuves de tests MVP-4 liées au commit et à la sandbox ; la revue n'exécute aucun outil et ne modifie jamais le code ou les tests ; aucune purge automatique (OQ-06).

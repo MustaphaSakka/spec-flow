@@ -8,7 +8,10 @@ from sqlalchemy import Engine
 from ..human_approval.adapters.outbound.persistence.uow import (
     SqlAlchemyHumanApprovalUnitOfWorkFactory,
 )
-from ..human_approval.application.contracts import CreateApprovalRequestCommand
+from ..human_approval.application.contracts import (
+    CreateApprovalRequestCommand,
+    PullRequestProposalContract,
+)
 from ..human_approval.application.ports import (
     ApprovalLogger,
     ApprovalMetrics,
@@ -25,6 +28,7 @@ from ..human_approval.domain.value_objects import (
     ArtifactTarget,
     DecisionOutcome,
     GateType,
+    PullRequestProposal,
 )
 from ..shared.clock import Clock, SystemClock
 from ..shared.ids import IdGenerator, Uuid4Generator
@@ -194,6 +198,22 @@ class WorkflowApprovalPortAdapter:
         except ValueError as exc:
             raise ApprovalPortRejectedError(f"unknown gate type {request.gate_type!r}") from exc
         artifact_gate = gate_type in (GateType.SPEC, GateType.PLAN)
+        proposal_contract = None
+        proposal_hash = None
+        if gate_type is GateType.PR and request.pr_proposal is not None:
+            raw_proposal = {
+                key: value
+                for key, value in request.pr_proposal.items()
+                if key not in ("proposal_hash", "schema_version")
+            }
+            proposal_contract = PullRequestProposalContract.model_validate(raw_proposal)
+            proposal_payload = proposal_contract.model_dump(mode="json")
+            proposal_payload["schema_version"] = "1"
+            computed_hash = PullRequestProposal.from_payload(proposal_payload).content_hash()
+            supplied_hash = request.pr_proposal.get("proposal_hash")
+            if supplied_hash is not None and supplied_hash != computed_hash:
+                raise ApprovalPortRejectedError("PR proposal hash does not match proposal content")
+            proposal_hash = computed_hash
         command = CreateApprovalRequestCommand(
             workflow_run_id=request.workflow_run_id,
             workflow_step_id=request.workflow_step_id,
@@ -209,6 +229,8 @@ class WorkflowApprovalPortAdapter:
             correlation_id=request.correlation_id,
             idempotency_key=request.idempotency_key,
             requested_by=request.requested_by,
+            proposal=proposal_contract,
+            proposal_hash=proposal_hash,
         )
         try:
             result = self._service.create_request(command)

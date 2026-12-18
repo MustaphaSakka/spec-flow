@@ -76,6 +76,8 @@ def _row_to_registered_repository(row: RowMapping) -> RegisteredRepository:
         activation_label=LabelName(str(row["activation_label"])),
         active=bool(row["active"]),
         policy_version=str(row["policy_version"]),
+        push_remote_url=str(row["push_remote_url"]) if row.get("push_remote_url") is not None else None,
+        pr_enabled=bool(row.get("pr_enabled", True)),
     )
 
 
@@ -227,6 +229,8 @@ def seed_registered_repositories(
                 "activation_label": repository.activation_label.value,
                 "active": repository.active,
                 "policy_version": repository.policy_version,
+                "push_remote_url": repository.push_remote_url,
+                "pr_enabled": repository.pr_enabled,
                 "created_at": now,
                 "updated_at": now,
             }
@@ -242,8 +246,22 @@ def seed_registered_repositories(
                         "activation_label": values["activation_label"],
                         "active": values["active"],
                         "policy_version": values["policy_version"],
+                        "push_remote_url": values["push_remote_url"],
+                        "pr_enabled": values["pr_enabled"],
                         "updated_at": now,
                     },
                 )
             )
             connection.execute(statement)
+
+
+class SqlAlchemyGitHubRepositoryRegistryAdapter:
+    """Adapte le registre GitHub (RepositoryId) au port sortant par identifiant entier."""
+
+    def __init__(self, engine: Engine) -> None:
+        self._registry = SqlAlchemyRepositoryRegistry(engine)
+
+    def find_by_repository_id(self, repository_id: int) -> RegisteredRepository | None:
+        if repository_id <= 0:
+            return None
+        return self._registry.find_by_repository_id(RepositoryId(repository_id))

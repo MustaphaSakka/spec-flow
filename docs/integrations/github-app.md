@@ -88,3 +88,14 @@ Les secrets doivent être injectés par le gestionnaire de secrets ou l'environn
 - M2 consommera l'outbox `WorkflowRequested.v1` pour créer les `WorkflowRun` (aucune API GitHub requise pour cela).
 - Les permissions GitHub d'écriture (branches, commits, Pull Requests) seront ajoutées en M2/M3 avec les mêmes principes : GitHub App, jetons d'installation courts, moindre privilège, aucune permission de fusion (ADR-0008).
 - La clé privée de la GitHub App ne sera nécessaire que pour les appels sortants ultérieurs ; elle sera gérée par le même `SecretProvider`.
+
+
+## 7. Configuration MVP-5 — GitHub App sortante (Review/PR)
+
+- **Permissions minimales** : `Metadata: read`, `Contents: write`, `Pull requests: write`. Aucune permission d'administration, workflows, secrets, checks ou fusion. Aucune opération de fusion/fermeture/approbation de PR n'est codée.
+- **Variables d'environnement** (aucune valeur par défaut, aucun secret dans le dépôt) :
+  `SPECFLOW_GITHUB_APP_ID`, `SPECFLOW_GITHUB_APP_PRIVATE_KEY` (PEM, `
+` littéraux acceptés) ou `SPECFLOW_GITHUB_APP_PRIVATE_KEY_PATH` (fichier hors dépôt), `SPECFLOW_GITHUB_API_URL` (défaut `https://api.github.com`, HTTPS exigé sauf boucle locale de test), `SPECFLOW_GITHUB_TIMEOUT_SECONDS`, `SPECFLOW_GITHUB_MAX_ATTEMPTS`, `SPECFLOW_GITHUB_BASE_BACKOFF_SECONDS`, `SPECFLOW_GITHUB_MAX_BACKOFF_SECONDS`, `SPECFLOW_GITHUB_JITTER_RATIO`, `SPECFLOW_GITHUB_TOKEN_REFRESH_MARGIN_SECONDS`, `SPECFLOW_GITHUB_GIT_BINARY`, `SPECFLOW_GITHUB_PUSH_TIMEOUT_SECONDS`.
+- **Dépôt autorisé** : `RegisteredRepositoryConfig` exige `github_installation_id` et accepte `github_owner`/`github_repo` (cohérents avec `full_name`), `pr_base_branch` (défaut = branche par défaut), `push_remote_url` (défaut dérivé `https://github.com/<owner>/<repo>.git` ; chemin local absolu réservé aux tests) et `pr_enabled`. Un dépôt inactif/inconnu, une branche de base différente ou une branche source hors `specflow/<workflow-run-id>` est refusé.
+- **Cycle recommandé** : créer une GitHub App, l'installer sur un dépôt de test dédié uniquement, télécharger la clé privée hors dépôt (permissions restreintes), injecter les variables par le gestionnaire de secrets, exécuter d'abord le mode déterministe/faux serveur, puis activer la validation réelle opt-in en lecture seule (`SPECFLOW_GITHUB_REAL_TESTS=1` avec `SPECFLOW_GITHUB_REAL_APP_ID`, `SPECFLOW_GITHUB_REAL_PRIVATE_KEY_PATH`, `SPECFLOW_GITHUB_REAL_INSTALLATION_ID`, `SPECFLOW_GITHUB_REAL_REPOSITORY`, éventuellement `SPECFLOW_GITHUB_REAL_BASE_BRANCH`) uniquement sur un dépôt explicitement autorisé. Ne jamais lancer de test réel sur un dépôt métier sans autorisation explicite.
+- **Tokens** : JWT App signé RS256 (≤10 min), jeton d'installation en cache mémoire uniquement, jamais journalisé/persisté/affiché ; retiré du processus à l'arrêt. Les erreurs d'authentification/permission sont permanentes et ne sont pas rejouées.

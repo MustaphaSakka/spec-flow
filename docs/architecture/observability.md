@@ -141,3 +141,9 @@ Objectifs indicatifs (à affiner) : alerte si coût par workflow > seuil configu
 ## 10. Implémentation MVP-4
 
 - Spans ajoutés : `workspace.create`, `workspace.cleanup`, `repository.clone`, `repository.branch.create`, `repository.commit`, `coding.task`, `testing.run`, `testing.result`, `sandbox.execute`, `tool.call` (écriture). Attributs : `workflow_run_id`, `workspace_id`, `repository_id`, `branch_name`, `commit_sha`, `command_id`, `image`, `exit_code`, `duration_ms`, `status`/`outcome`, `error_code`, compteurs/valeurs de hash. Aucun chemin hôte sensible, contenu de fichier, stdout/stderr complet, prompt ou secret n'est attaché aux spans/logs ; les preuves stockent des extraits expurgés et tronqués.
+
+
+## 11. Implémentation MVP-5
+
+- Spans ajoutés : `review.execute`, `pr.proposal.prepare`, `pr.approval.verify`, `pr.create_or_reconcile`, `github.auth.token`, `github.auth.token.issue`, `github.api.request`, `github.branch.verify`, `github.branch.push`, `github.pr.ensure`. Attributs bornés : workflow/step/tentative, agent, commit SHA, hash de proposition, dépôt, branches, numéro/ID PR GitHub, statut/outcome, code d'erreur, statut HTTP et endpoint REST normalisé.
+- Aucun secret, jeton d'installation, clé privée, en-tête Authorization, corps de requête/réponse, titre/description de PR ni contenu d'artefact dans les spans ou logs ; les journaux structurés masquent en outre les clés sensibles. Les erreurs GitHub sont normalisées en codes stables.

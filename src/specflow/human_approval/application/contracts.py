@@ -19,6 +19,22 @@ class _ContractModel(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
 
+class PullRequestProposalContract(_ContractModel):
+    repository_full_name: str = Field(min_length=3, max_length=200)
+    installation_id: int = Field(gt=0)
+    source_branch: str = Field(min_length=1, max_length=200)
+    base_branch: str = Field(min_length=1, max_length=200)
+    commit_sha: str = Field(pattern=r"^[0-9a-f]{40}([0-9a-f]{24})?$")
+    title: str = Field(min_length=1, max_length=256)
+    body: str = Field(min_length=1, max_length=16384)
+    issue_number: int = Field(gt=0)
+    artifact_references: tuple[str, ...] = Field(min_length=1, max_length=200)
+    task_references: tuple[str, ...] = Field(min_length=1, max_length=200)
+    test_references: tuple[str, ...] = Field(min_length=1, max_length=200)
+    evidence_references: tuple[str, ...] = Field(min_length=1, max_length=200)
+    architecture_decisions: tuple[str, ...] = Field(default=(), max_length=100)
+
+
 class CreateApprovalRequestCommand(_ContractModel):
     workflow_run_id: UUID
     workflow_step_id: UUID | None = None
@@ -35,6 +51,8 @@ class CreateApprovalRequestCommand(_ContractModel):
     idempotency_key: str = Field(min_length=1, max_length=200)
     requested_by: str = Field(default="workflow_orchestrator", min_length=1, max_length=128)
     policy_version: str = Field(default="mvp-local@v1", min_length=1, max_length=64)
+    proposal: PullRequestProposalContract | None = None
+    proposal_hash: str | None = Field(default=None, max_length=71)
 
 
 class DecideApprovalCommand(_ContractModel):
@@ -66,6 +84,8 @@ class ApprovalRequestView(_ContractModel):
     idempotency_key: str
     created_at: datetime
     decided_at: datetime | None
+    proposal: PullRequestProposalContract | None = None
+    proposal_hash: str | None = None
 
 
 class ApprovalDecisionView(_ContractModel):
@@ -87,6 +107,17 @@ class DecideApprovalResult(_ContractModel):
     request: ApprovalRequestView
     decision: ApprovalDecisionView
     created: bool
+
+
+class PrApprovalStateView(_ContractModel):
+    request_id: UUID
+    workflow_run_id: UUID
+    status: ApprovalStatus
+    proposal: PullRequestProposalContract
+    proposal_hash: str
+    requested_by: str
+    decided_by: str | None = None
+    decided_at: datetime | None = None
 
 
 class ApprovalRequestDetailView(_ContractModel):

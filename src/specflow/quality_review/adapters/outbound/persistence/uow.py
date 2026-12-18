@@ -1,13 +1,14 @@
 from __future__ import annotations
 
+from datetime import datetime
 from typing import Any
 from uuid import UUID
 
 from sqlalchemy import Connection, Engine, RowMapping, Transaction, insert, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 
-from ....application.contracts import TestRunResult
-from .tables import evidence_bundles, test_runs
+from ....application.contracts import ReviewReportView, TestRunResult
+from .tables import evidence_bundles, review_reports, test_runs
 
 
 class SqlAlchemyQualityUnitOfWork:
@@ -133,6 +134,102 @@ class SqlAlchemyQualityUnitOfWork:
                 bundle=bundle,
                 created_at=result.created_at,
             )
+        )
+
+    def get_review_report(self, workflow_run_id: UUID, workflow_step_id: UUID, attempt: int) -> ReviewReportView | None:
+        row = (
+            self.conn.execute(
+                select(review_reports).where(
+                    review_reports.c.workflow_run_id == workflow_run_id,
+                    review_reports.c.workflow_step_id == workflow_step_id,
+                    review_reports.c.attempt == attempt,
+                )
+            )
+            .mappings()
+            .first()
+        )
+        return self._review_report_from_row(row) if row is not None else None
+
+    def insert_review_report(self, report: ReviewReportView) -> None:
+        self.conn.execute(
+            pg_insert(review_reports)
+            .values(
+                id=report.id,
+                workflow_run_id=report.workflow_run_id,
+                workflow_step_id=report.workflow_step_id,
+                attempt=report.attempt,
+                status=report.status,
+                summary=report.summary,
+                reviewed_commit_sha=report.reviewed_commit_sha,
+                findings=[dict(item) for item in report.findings],
+                evidence_refs=list(report.evidence_refs),
+                proposal=report.proposal,
+                proposal_hash=report.proposal_hash,
+                invocation=report.invocation,
+                created_at=report.created_at,
+            )
+            .on_conflict_do_nothing(
+                index_elements=[
+                    review_reports.c.workflow_run_id,
+                    review_reports.c.workflow_step_id,
+                    review_reports.c.attempt,
+                ]
+            )
+        )
+
+    def list_review_reports(self, workflow_run_id: UUID) -> list[ReviewReportView]:
+        rows = (
+            self.conn.execute(
+                select(review_reports)
+                .where(review_reports.c.workflow_run_id == workflow_run_id)
+                .order_by(review_reports.c.sequence)
+            )
+            .mappings()
+            .all()
+        )
+        return [self._review_report_from_row(row) for row in rows]
+
+    def find_latest_approved_review_report(
+        self, workflow_run_id: UUID, commit_sha: str | None = None
+    ) -> ReviewReportView | None:
+        statement = select(review_reports).where(
+            review_reports.c.workflow_run_id == workflow_run_id,
+            review_reports.c.status == "APPROVED",
+        )
+        if commit_sha is not None:
+            statement = statement.where(review_reports.c.reviewed_commit_sha == commit_sha)
+        row = self.conn.execute(statement.order_by(review_reports.c.sequence.desc()).limit(1)).mappings().first()
+        return self._review_report_from_row(row) if row is not None else None
+
+    @staticmethod
+    def _review_report_from_row(row: RowMapping) -> ReviewReportView:
+        raw_findings = row["findings"]
+        findings = (
+            tuple(dict(item) for item in raw_findings if isinstance(item, dict))
+            if isinstance(raw_findings, list)
+            else ()
+        )
+        raw_refs = row["evidence_refs"]
+        refs = tuple(str(item) for item in raw_refs) if isinstance(raw_refs, list) else ()
+        proposal = row["proposal"] if isinstance(row["proposal"], dict) else None
+        invocation = row["invocation"] if isinstance(row["invocation"], dict) else None
+        created_at = row["created_at"]
+        if not isinstance(created_at, datetime):
+            raise TypeError("created_at must be datetime")
+        return ReviewReportView(
+            id=UUID(str(row["id"])),
+            workflow_run_id=UUID(str(row["workflow_run_id"])),
+            workflow_step_id=UUID(str(row["workflow_step_id"])),
+            attempt=int(row["attempt"]),
+            status=str(row["status"]),  # type: ignore[arg-type]
+            summary=str(row["summary"]),
+            reviewed_commit_sha=str(row["reviewed_commit_sha"]),
+            findings=findings,
+            evidence_refs=refs,
+            proposal=proposal,
+            proposal_hash=str(row["proposal_hash"]) if row["proposal_hash"] is not None else None,
+            invocation=invocation,
+            created_at=created_at,
         )
 
     @staticmethod

@@ -64,3 +64,79 @@ class TestingAnalysisOutput(_ExecutionOutput):
     summary: str = Field(min_length=1, max_length=2000)
     failure_category: Literal["CODE", "ENVIRONMENT", "UNCLEAR"] = "UNCLEAR"
     recommendations: list[str] = Field(default_factory=list, max_length=20)
+
+
+ReviewStatus = Literal["APPROVED", "CHANGES_REQUESTED", "BLOCKED", "ERROR"]
+SeverityLevel = Literal["BLOCKER", "MAJOR", "MINOR", "INFO"]
+
+
+class ReviewFindingOutput(_ExecutionOutput):
+    severity: SeverityLevel
+    category: str = Field(min_length=1, max_length=100)
+    file_path: str | None = Field(default=None, max_length=300)
+    line_start: int | None = Field(default=None, ge=1)
+    line_end: int | None = Field(default=None, ge=1)
+    description: str = Field(min_length=1, max_length=1000)
+    recommendation: str = Field(min_length=1, max_length=1000)
+    evidence_refs: list[str] = Field(default_factory=list, max_length=50)
+    blocking: bool
+
+    @model_validator(mode="after")
+    def _validate_lines(self) -> ReviewFindingOutput:
+        if self.line_start is not None and self.line_end is not None and self.line_end < self.line_start:
+            raise ValueError("line_end must be greater than or equal to line_start")
+        return self
+
+
+class ReviewReportOutput(_ExecutionOutput):
+    status: ReviewStatus
+    summary: str = Field(min_length=1, max_length=2000)
+    reviewed_commit_sha: str = Field(pattern=r"^[0-9a-f]{40}([0-9a-f]{24})?$")
+    findings: list[ReviewFindingOutput] = Field(default_factory=list, max_length=200)
+    evidence_refs: list[str] = Field(default_factory=list, max_length=200)
+    confidence: Literal["LOW", "MEDIUM", "HIGH"] = "HIGH"
+
+    @model_validator(mode="after")
+    def _validate_review_consistency(self) -> ReviewReportOutput:
+        has_blocking = any(item.blocking or item.severity == "BLOCKER" for item in self.findings)
+        if self.status == "APPROVED" and (has_blocking or self.findings):
+            raise ValueError("APPROVED review must not contain findings")
+        if self.status == "APPROVED" and not self.evidence_refs:
+            raise ValueError("APPROVED review requires evidence_refs")
+        if self.status == "CHANGES_REQUESTED" and not has_blocking:
+            raise ValueError("CHANGES_REQUESTED review requires at least one blocking finding")
+        return self
+
+
+class PullRequestProposalOutput(_ExecutionOutput):
+    title: str = Field(min_length=1, max_length=200)
+    body: str = Field(min_length=1, max_length=16000)
+    head_branch: str = Field(min_length=1, max_length=200)
+    base_branch: str = Field(min_length=1, max_length=200)
+    commit_sha: str = Field(pattern=r"^[0-9a-f]{40}([0-9a-f]{24})?$")
+    summary: str = Field(min_length=1, max_length=2000)
+    issue_reference: str = Field(min_length=1, max_length=300)
+    artifact_references: list[str] = Field(min_length=1, max_length=200)
+    task_references: list[str] = Field(min_length=1, max_length=200)
+    test_references: list[str] = Field(min_length=1, max_length=200)
+    evidence_references: list[str] = Field(min_length=1, max_length=200)
+    architecture_decisions: list[str] = Field(default_factory=list, max_length=100)
+    confidence: Literal["LOW", "MEDIUM", "HIGH"] = "HIGH"
+
+    @model_validator(mode="after")
+    def _validate_proposal(self) -> PullRequestProposalOutput:
+        if self.head_branch == self.base_branch:
+            raise ValueError("source branch must differ from base branch")
+        if any(
+            not item.strip() or len(item) > 300
+            for group in (
+                self.artifact_references,
+                self.task_references,
+                self.test_references,
+                self.evidence_references,
+                self.architecture_decisions,
+            )
+            for item in group
+        ):
+            raise ValueError("proposal reference entries must be non-empty bounded strings")
+        return self

@@ -59,6 +59,12 @@ class RegisteredRepositoryConfig:
     clone_source: str
     default_branch: str = "main"
     active: bool = True
+    github_installation_id: int | None = None
+    github_owner: str | None = None
+    github_repo: str | None = None
+    pr_base_branch: str | None = None
+    push_remote_url: str | None = None
+    pr_enabled: bool = True
 
 
 @dataclass(frozen=True, slots=True)
@@ -107,6 +113,7 @@ class WorkspaceStepAdapter:
             base_commit_sha=view.base_commit_sha or "",
             head_commit_sha=view.head_commit_sha,
             status=view.status,
+            base_branch=view.base_branch,
         )
 
     def ensure_workspace(self, workflow_run_id: UUID, repository_id: int) -> WorkspaceSnapshot:
@@ -124,6 +131,9 @@ class WorkspaceStepAdapter:
 
     def fail_workspace(self, workflow_run_id: UUID, error_code: str) -> WorkspaceSnapshot:
         return self._map(self._service.fail_workspace(workflow_run_id, error_code))
+
+    def get_workspace_diff(self, workflow_run_id: UUID, *, max_chars: int = 60_000) -> str:
+        return self._service.get_workspace_diff(workflow_run_id, max_chars=max_chars)
 
 
 class WorkspaceExecutionAdapter:

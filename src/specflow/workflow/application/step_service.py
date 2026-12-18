@@ -312,7 +312,7 @@ class WorkflowStepService:
                         attempt=original_attempt,
                     )
                     if target is WorkflowState.AWAITING_PR_APPROVAL:
-                        self._request_pr_gate_approval(run, step_id=step_id, now=now)
+                        self._request_pr_gate_approval(run, step_id=step_id, now=now, result=result)
                 else:
                     uow.save_workflow(run, created=False)
                 self._confirm_fence(uow, step_id, lease_epoch)
@@ -388,6 +388,22 @@ class WorkflowStepService:
                             run,
                             WorkflowState.IMPLEMENTING,
                             "ReviewChangesRequested",
+                            now=now,
+                            reason_code=error_code,
+                            feedback=feedback,
+                            result=result,
+                            step_name=step_name,
+                            attempt=original_attempt,
+                        )
+                    elif step_name == "create_pr" and error_code in (
+                        "PR_APPROVAL_STALE",
+                        "PR_APPROVAL_REQUIRED",
+                    ):
+                        self._apply_transition(
+                            uow,
+                            run,
+                            WorkflowState.IMPLEMENTING,
+                            "PRApprovalInvalidated",
                             now=now,
                             reason_code=error_code,
                             feedback=feedback,
@@ -627,9 +643,30 @@ class WorkflowStepService:
             return (WorkflowState.COMPLETED, "PullRequestCreated", "pull_request_created")
         return None
 
-    def _request_pr_gate_approval(self, run: WorkflowRun, *, step_id: UUID, now: datetime) -> None:
+    def _request_pr_gate_approval(
+        self,
+        run: WorkflowRun,
+        *,
+        step_id: UUID,
+        now: datetime,
+        result: StepExecutionResult | None = None,
+    ) -> None:
         if self._approval_port is None:
             return
+        pr_proposal: dict[str, Any] | None = None
+        proposal_hash: str | None = None
+        if result is not None and isinstance(result.details, dict):
+            raw_proposal = result.details.get("pr_proposal")
+            if isinstance(raw_proposal, dict):
+                pr_proposal = dict(raw_proposal)
+                raw_hash = raw_proposal.get("proposal_hash")
+                if isinstance(raw_hash, str) and raw_hash:
+                    proposal_hash = raw_hash
+        idempotency_key = (
+            f"approval-gate:{run.id.value}:PR:review:{proposal_hash}"
+            if proposal_hash is not None
+            else f"approval-gate:{run.id.value}:PR:review:{step_id}"
+        )
         request = ApprovalGateRequest(
             workflow_run_id=run.id.value,
             workflow_step_id=step_id,
@@ -637,7 +674,8 @@ class WorkflowStepService:
             gate_type="PR",
             scope_id=run.scope_id,
             correlation_id=run.correlation_id,
-            idempotency_key=f"approval-gate:{run.id.value}:PR:review:{step_id}",
+            idempotency_key=idempotency_key,
+            pr_proposal=pr_proposal,
         )
         try:
             handle = self._approval_port.request_approval(request)

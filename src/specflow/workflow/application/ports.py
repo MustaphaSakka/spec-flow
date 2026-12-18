@@ -115,6 +115,7 @@ class ApprovalGateRequest:
     correlation_id: str = ""
     idempotency_key: str = ""
     requested_by: str = "workflow_orchestrator"
+    pr_proposal: dict[str, Any] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -138,6 +139,7 @@ class WorkspaceSnapshot:
     base_commit_sha: str
     head_commit_sha: str | None
     status: str
+    base_branch: str = "main"
 
 
 class WorkspaceStepPort(Protocol):
@@ -148,6 +150,7 @@ class WorkspaceStepPort(Protocol):
     def get_workspace(self, workflow_run_id: UUID) -> WorkspaceSnapshot | None: ...
     def complete_workspace(self, workflow_run_id: UUID) -> WorkspaceSnapshot: ...
     def fail_workspace(self, workflow_run_id: UUID, error_code: str) -> WorkspaceSnapshot: ...
+    def get_workspace_diff(self, workflow_run_id: UUID, *, max_chars: int = 60_000) -> str: ...
 
 
 class StepExecutorPort(Protocol):

@@ -18,6 +18,7 @@ from ..domain.value_objects import (
     TestOutcome,
 )
 from .contracts import (
+    ReviewReportView,
     SandboxExecutionRequest,
     SandboxExecutionResult,
     TestCommandDescriptor,
@@ -130,6 +131,101 @@ class QualityReviewService:
             runs = uow.list_test_runs(workflow_run_id)
             uow.commit()
             return runs
+        except Exception:
+            uow.rollback()
+            raise
+
+    def record_review_report(
+        self,
+        *,
+        workflow_run_id: UUID,
+        workflow_step_id: UUID,
+        attempt: int,
+        status: str,
+        summary: str,
+        reviewed_commit_sha: str,
+        findings: list[dict[str, Any]],
+        evidence_refs: list[str],
+        proposal: dict[str, Any] | None = None,
+        proposal_hash: str | None = None,
+        invocation: dict[str, Any] | None = None,
+    ) -> ReviewReportView:
+        if attempt < 1:
+            raise QualityReviewError("review attempt must be positive")
+        if status not in ("APPROVED", "CHANGES_REQUESTED", "BLOCKED", "ERROR"):
+            raise QualityReviewError("invalid review status")
+        if not summary.strip() or len(summary) > 4000:
+            raise QualityReviewError("review summary must be non-empty and bounded")
+        if re.fullmatch(r"[0-9a-f]{40}([0-9a-f]{24})?", reviewed_commit_sha) is None:
+            raise QualityReviewError("reviewed_commit_sha must be a lowercase git SHA")
+        if proposal is not None:
+            if proposal_hash is None or re.fullmatch(r"sha256:[0-9a-f]{64}", proposal_hash) is None:
+                raise QualityReviewError("proposal_hash is required for a review proposal")
+        elif proposal_hash is not None:
+            raise QualityReviewError("proposal_hash requires a review proposal")
+        if status == "APPROVED" and proposal is None:
+            raise QualityReviewError("APPROVED review requires a persisted PR proposal")
+        now = self._clock.now()
+        uow = self._uow_factory.create()
+        uow.begin()
+        try:
+            existing = uow.get_review_report(workflow_run_id, workflow_step_id, attempt)
+            if existing is not None:
+                uow.commit()
+                return existing
+            report = ReviewReportView(
+                id=self._ids.new_uuid(),
+                workflow_run_id=workflow_run_id,
+                workflow_step_id=workflow_step_id,
+                attempt=attempt,
+                status=status,  # type: ignore[arg-type]
+                summary=summary,
+                reviewed_commit_sha=reviewed_commit_sha,
+                findings=tuple(findings),
+                evidence_refs=tuple(evidence_refs),
+                proposal=proposal,
+                proposal_hash=proposal_hash,
+                invocation=invocation,
+                created_at=now,
+            )
+            uow.insert_review_report(report)
+            stored = uow.get_review_report(workflow_run_id, workflow_step_id, attempt) or report
+            uow.commit()
+        except Exception:
+            uow.rollback()
+            raise
+        self._metrics.increment("review_reports_total")
+        self._logger.info(
+            "review_report_recorded",
+            workflow_run_id=str(workflow_run_id),
+            workflow_step_id=str(workflow_step_id),
+            attempt=attempt,
+            status=status,
+            reviewed_commit_sha=reviewed_commit_sha,
+            proposal_hash=proposal_hash,
+        )
+        return stored
+
+    def list_review_reports(self, workflow_run_id: UUID) -> list[ReviewReportView]:
+        uow = self._uow_factory.create()
+        uow.begin()
+        try:
+            reports = uow.list_review_reports(workflow_run_id)
+            uow.commit()
+            return reports
+        except Exception:
+            uow.rollback()
+            raise
+
+    def find_latest_approved_review_report(
+        self, workflow_run_id: UUID, *, commit_sha: str | None = None
+    ) -> ReviewReportView | None:
+        uow = self._uow_factory.create()
+        uow.begin()
+        try:
+            report = uow.find_latest_approved_review_report(workflow_run_id, commit_sha)
+            uow.commit()
+            return report
         except Exception:
             uow.rollback()
             raise

@@ -30,6 +30,7 @@ from ..agent_execution.application.llm_runtime import (
     LlmRetryPolicy,
     ResilientLlmGateway,
 )
+from ..agent_execution.application.mvp5_agents import build_mvp5_agents
 from ..agent_execution.application.ports import AgentPort, LlmGateway
 from ..agent_execution.application.prompts import PromptRegistry, default_prompt_registry
 from ..agent_execution.domain.value_objects import AgentName
@@ -248,6 +249,7 @@ def build_hybrid_agent_roster(
     testing_toolbox: TestingToolbox | None = None,
     coding_config: CodingAgentConfig | None = None,
     testing_config: TestingAgentConfig | None = None,
+    include_review_pr: bool = False,
 ) -> dict[AgentName, AgentPort]:
     if (coding_toolbox is None) != (testing_toolbox is None):
         raise ValueError("coding and testing toolboxes must be provided together")
@@ -267,9 +269,14 @@ def build_hybrid_agent_roster(
         )
         roster[AgentName.CODING] = execution[AgentName.CODING]
         roster[AgentName.TESTING] = execution[AgentName.TESTING]
-        for name in (AgentName.REVIEW, AgentName.PR):
-            roster[name] = simulated[name]
+        if include_review_pr:
+            roster.update(build_mvp5_agents(gateway=llm_gateway, prompts=registry, generation=generation))
+        else:
+            for name in (AgentName.REVIEW, AgentName.PR):
+                roster[name] = simulated[name]
     else:
+        if include_review_pr:
+            raise ValueError("real review/pr agents require coding and testing toolboxes")
         for name in (AgentName.CODING, AgentName.TESTING, AgentName.REVIEW, AgentName.PR):
             roster[name] = simulated[name]
     if set(roster) != set(AgentName) or len(roster) != 8:

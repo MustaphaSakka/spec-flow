@@ -106,7 +106,13 @@ ALLOWED_TRANSITIONS: dict[WorkflowState, frozenset[WorkflowState]] = {
         }
     ),
     WorkflowState.CREATING_PR: frozenset(
-        {WorkflowState.COMPLETED, WorkflowState.FAILED, WorkflowState.ESCALATED, WorkflowState.CANCELLED}
+        {
+            WorkflowState.COMPLETED,
+            WorkflowState.IMPLEMENTING,
+            WorkflowState.FAILED,
+            WorkflowState.ESCALATED,
+            WorkflowState.CANCELLED,
+        }
     ),
     WorkflowState.ESCALATED: frozenset(
         {

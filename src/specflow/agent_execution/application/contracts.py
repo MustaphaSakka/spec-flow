@@ -33,6 +33,20 @@ class AgentWorkspaceContext(_ContractModel):
     branch_name: str = Field(min_length=1, max_length=200)
     base_commit_sha: str = Field(min_length=40, max_length=64)
     head_commit_sha: str | None = Field(default=None, min_length=40, max_length=64)
+    base_branch: str = Field(default="main", min_length=1, max_length=200)
+
+
+class AgentEvidenceInput(_ContractModel):
+    """Preuve d'exécution bornée fournie en lecture seule aux agents Review/PR."""
+
+    kind: Literal["TEST", "EVIDENCE"]
+    external_id: str = Field(min_length=1, max_length=200)
+    external_version: str = Field(min_length=1, max_length=200)
+    content_hash: str = Field(min_length=1, max_length=128)
+    source_context: str = Field(min_length=1, max_length=100)
+    commit_sha: str = Field(pattern=r"^[0-9a-f]{40}([0-9a-f]{24})?$")
+    outcome: Literal["PASS", "FAIL", "BLOCKED", "ERROR"] | None = None
+    summary: str = Field(default="", max_length=500)
 
 
 class AgentInvocationMetadata(_ContractModel):
@@ -100,12 +114,29 @@ class AgentReviewFinding(_ContractModel):
     category: str = Field(min_length=1, max_length=100)
     message: str = Field(min_length=1, max_length=1000)
     blocking: bool
+    file_path: str | None = Field(default=None, max_length=300)
+    line_start: int | None = Field(default=None, ge=1)
+    line_end: int | None = Field(default=None, ge=1)
+    description: str | None = Field(default=None, max_length=1000)
+    recommendation: str | None = Field(default=None, max_length=1000)
+    evidence: tuple[str, ...] = Field(default=(), max_length=50)
 
 
 class AgentReviewReport(_ContractModel):
     conclusion: Literal["PASS", "CHANGES_REQUESTED"]
     summary: str = Field(min_length=1, max_length=1000)
     findings: tuple[AgentReviewFinding, ...] = ()
+    status: Literal["APPROVED", "CHANGES_REQUESTED", "BLOCKED", "ERROR"] | None = None
+    reviewed_commit_sha: str | None = Field(default=None, pattern=r"^[0-9a-f]{40}([0-9a-f]{24})?$")
+    evidence_refs: tuple[str, ...] = Field(default=(), max_length=200)
+
+    @model_validator(mode="after")
+    def _validate_status_conclusion(self) -> AgentReviewReport:
+        if self.status == "APPROVED" and self.conclusion != "PASS":
+            raise ValueError("APPROVED review requires PASS conclusion")
+        if self.status == "CHANGES_REQUESTED" and self.conclusion != "CHANGES_REQUESTED":
+            raise ValueError("CHANGES_REQUESTED review requires CHANGES_REQUESTED conclusion")
+        return self
 
 
 class AgentPullRequest(_ContractModel):
@@ -116,6 +147,14 @@ class AgentPullRequest(_ContractModel):
     commit_sha: str = Field(min_length=1, max_length=128)
     simulated_number: int | None = Field(default=None, ge=1)
     simulated_url: str | None = Field(default=None, max_length=500)
+    summary: str | None = Field(default=None, max_length=2000)
+    repository_full_name: str | None = Field(default=None, max_length=200)
+    issue_reference: str | None = Field(default=None, max_length=300)
+    artifact_references: tuple[str, ...] = Field(default=(), max_length=200)
+    task_references: tuple[str, ...] = Field(default=(), max_length=200)
+    test_references: tuple[str, ...] = Field(default=(), max_length=200)
+    evidence_references: tuple[str, ...] = Field(default=(), max_length=200)
+    architecture_decisions: tuple[str, ...] = Field(default=(), max_length=100)
 
 
 class AgentContext(_ContractModel):
@@ -133,6 +172,8 @@ class AgentContext(_ContractModel):
     artifacts: tuple[AgentArtifactInput, ...] = ()
     issue: AgentIssueContext | None = None
     workspace: AgentWorkspaceContext | None = None
+    workspace_diff: str | None = Field(default=None, max_length=250_000)
+    evidence: tuple[AgentEvidenceInput, ...] = ()
     feedback: dict[str, Any] | None = None
     constraints: tuple[str, ...] = ("bounded_context", "read_only_inputs")
     locale: str = Field(default="fr", min_length=2, max_length=16)

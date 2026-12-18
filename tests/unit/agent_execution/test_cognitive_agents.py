@@ -39,7 +39,6 @@ from specflow.agent_execution.application.llm_errors import (
 )
 from specflow.agent_execution.application.ports import LlmGateway
 from specflow.agent_execution.application.prompts import (
-    PromptNotFoundError,
     PromptRegistry,
 )
 from specflow.agent_execution.application.runtime import AgentRuntime
@@ -169,7 +168,9 @@ def test_prompt_registry_loads_four_versioned_security_hardened_prompts() -> Non
         AgentName.ARCHITECTURE,
         AgentName.CODING,
         AgentName.PLANNING,
+        AgentName.PR,
         AgentName.PRODUCT,
+        AgentName.REVIEW,
         AgentName.SPECIFICATION,
         AgentName.TESTING,
     ]
@@ -181,6 +182,8 @@ def test_prompt_registry_loads_four_versioned_security_hardened_prompts() -> Non
         "planning@v1",
         "coding@v1",
         "testing@v1",
+        "review@v1",
+        "pr@v1",
     }
     assert {definition.output_schema_name for definition in definitions} == {
         "product_output",
@@ -189,6 +192,8 @@ def test_prompt_registry_loads_four_versioned_security_hardened_prompts() -> Non
         "planning_output",
         "coding_action_output",
         "testing_plan_output",
+        "review_report_output",
+        "pull_request_proposal_output",
     }
     for definition in definitions:
         text = definition.system_prompt
@@ -198,8 +203,8 @@ def test_prompt_registry_loads_four_versioned_security_hardened_prompts() -> Non
         assert "secret" in text.lower()
         assert "JSON" in text
         assert len(text) > 500
-    with pytest.raises(PromptNotFoundError):
-        registry.get(AgentName.REVIEW)
+    assert registry.get(AgentName.REVIEW).prompt_version == "review@v1"
+    assert registry.get(AgentName.PR).prompt_version == "pr@v1"
 
 
 @pytest.mark.parametrize(

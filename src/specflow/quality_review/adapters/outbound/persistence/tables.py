@@ -73,3 +73,38 @@ evidence_bundles = Table(
     UniqueConstraint("test_run_id", name="uq_evidence_bundles_test_run"),
     Index("ix_evidence_bundles_workflow", "workflow_run_id", "commit_sha"),
 )
+
+
+review_reports = Table(
+    "review_reports",
+    metadata,
+    Column("sequence", BigInteger, primary_key=True, autoincrement=True),
+    Column("id", Uuid(as_uuid=True), nullable=False, unique=True),
+    Column("workflow_run_id", Uuid(as_uuid=True), nullable=False),
+    Column("workflow_step_id", Uuid(as_uuid=True), nullable=False),
+    Column("attempt", Integer, nullable=False),
+    Column("status", String(24), nullable=False),
+    Column("summary", Text, nullable=False),
+    Column("reviewed_commit_sha", String(64), nullable=False),
+    Column("findings", JSONB, nullable=False),
+    Column("evidence_refs", JSONB, nullable=False),
+    Column("proposal", JSONB, nullable=True),
+    Column("proposal_hash", String(71), nullable=True),
+    Column("invocation", JSONB, nullable=True),
+    Column("created_at", DateTime(timezone=True), nullable=False),
+    CheckConstraint("attempt > 0", name="ck_quality_review_reports_attempt_positive"),
+    CheckConstraint(
+        "status IN ('APPROVED', 'CHANGES_REQUESTED', 'BLOCKED', 'ERROR')",
+        name="ck_quality_review_reports_status",
+    ),
+    CheckConstraint(
+        "reviewed_commit_sha ~ '^[0-9a-f]{40}([0-9a-f]{24})?$'",
+        name="ck_quality_review_reports_commit_sha",
+    ),
+    CheckConstraint(
+        "proposal_hash IS NULL OR proposal_hash ~ '^sha256:[0-9a-f]{64}$'",
+        name="ck_quality_review_reports_proposal_hash",
+    ),
+    UniqueConstraint("workflow_run_id", "workflow_step_id", "attempt", name="uq_quality_review_reports_attempt"),
+    Index("ix_quality_review_reports_workflow", "workflow_run_id", "reviewed_commit_sha"),
+)

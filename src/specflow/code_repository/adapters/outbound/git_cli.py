@@ -144,6 +144,30 @@ class CliGitBackend:
             raise GitOperationError("git HEAD unavailable", error_code="GIT_HEAD_FAILED")
         return validate_commit_sha(result.stdout.strip())
 
+    def diff_range(
+        self,
+        workspace_path: Path,
+        base_commit_sha: str,
+        head_commit_sha: str,
+        *,
+        max_chars: int,
+    ) -> str:
+        validate_commit_sha(base_commit_sha)
+        validate_commit_sha(head_commit_sha)
+        if max_chars <= 0:
+            raise GitOperationError("diff max_chars must be positive", error_code="GIT_DIFF_INVALID")
+        result = self._run(
+            ["--no-pager", "diff", "--no-ext-diff", "--no-color", "--unified=3", base_commit_sha, head_commit_sha],
+            cwd=workspace_path,
+        )
+        if result.returncode != 0:
+            raise GitOperationError("git diff failed", error_code="GIT_DIFF_FAILED")
+        text = result.stdout
+        if len(text) > max_chars:
+            suffix = "\n...[diff truncated]"
+            return text[: max(0, max_chars - len(suffix))] + suffix
+        return text
+
     def _run(
         self,
         args: Sequence[str],

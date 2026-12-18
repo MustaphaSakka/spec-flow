@@ -21,3 +21,8 @@ Bounded context `code_repository` (`src/specflow/code_repository/`, schéma Post
 
 ## Tests
 - `tests/integration/test_postgres_mvp_4_execution.py` : cycle de vie, idempotence, isolation, commits, sécurité de chemins, nettoyage sur dépôt Git synthétique local (exécuté) ; E2E pipeline déterministe avec workspace réel et sandbox déterministe (exécuté).
+
+## 10. MVP-5 — branche contrôlée et livraison GitHub
+
+- Le workspace reste la seule source des commits ; `get_workspace_diff` expose un diff Git borné/expurgé pour la revue et `get_execution_info` vérifie la propreté (head enregistré et aucun changement non committé) avant toute livraison. Une modification du workspace après approbation invalide l'approbation (`PR_APPROVAL_STALE`).
+- La branche `specflow/<workflow-run-id>` est poussée sans force via `github_integration.CliGitBranchPublisher` uniquement après vérification de l'approbation liée à la proposition et de l'allowlist ; la branche de base enregistrée est vérifiée côté GitHub. Aucun push vers `main`/`master`/branche protégée, aucune réécriture d'historique, aucun jeton persisté dans le workspace ou PostgreSQL. La PR distante est persistée dans `github_integration.pull_requests` (clé d'idempotence et clé naturelle uniques).

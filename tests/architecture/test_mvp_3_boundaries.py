@@ -67,6 +67,8 @@ def test_versioned_prompt_resources_exist_for_the_four_cognitive_agents() -> Non
         "coding_v1.md",
         "planning_v1.md",
         "product_v1.md",
+        "pull_request_v1.md",
+        "review_v1.md",
         "specification_v1.md",
         "testing_v1.md",
     ]

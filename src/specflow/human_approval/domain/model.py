@@ -14,6 +14,7 @@ from .value_objects import (
     DecisionOutcome,
     GateType,
     OperatorPrincipal,
+    PullRequestProposal,
     TargetType,
     status_for_decision,
     target_type_for_gate,
@@ -42,6 +43,7 @@ class ApprovalRequest:
     created_at: datetime
     decided_at: datetime | None = None
     request_hash: str = ""
+    proposal: PullRequestProposal | None = None
 
     def __post_init__(self) -> None:
         if not self.workflow_step_name:
@@ -57,6 +59,8 @@ class ApprovalRequest:
         else:
             if self.target is None:
                 raise InvalidApprovalRequestError("SPEC/PLAN gate request requires an artifact target")
+            if self.proposal is not None:
+                raise InvalidApprovalRequestError("SPEC/PLAN gate request must not include a PR proposal")
             expected_type = EXPECTED_ARTIFACT_TYPE_BY_GATE[self.gate_type]
             if self.target.artifact_type != expected_type:
                 raise InvalidApprovalRequestError(f"{self.gate_type.value} gate requires artifact type {expected_type}")
@@ -72,6 +76,10 @@ class ApprovalRequest:
     @property
     def scope_id(self) -> UUID | None:
         return self.target.scope_id if self.target is not None else None
+
+    @property
+    def proposal_hash(self) -> str | None:
+        return self.proposal.content_hash() if self.proposal is not None else None
 
     def apply_decision(self, outcome: DecisionOutcome, decided_at: datetime) -> ApprovalRequest:
         if self.status is not ApprovalStatus.PENDING:
@@ -94,6 +102,7 @@ class ApprovalRequest:
             created_at=self.created_at,
             decided_at=decided_at,
             request_hash=self.request_hash,
+            proposal=self.proposal,
         )
 
 

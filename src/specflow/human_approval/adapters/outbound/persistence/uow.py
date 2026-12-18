@@ -22,6 +22,7 @@ from ....domain.value_objects import (
     ArtifactTarget,
     DecisionOutcome,
     GateType,
+    PullRequestProposal,
 )
 from .tables import (
     approval_commands,
@@ -120,6 +121,16 @@ class SqlAlchemyHumanApprovalUnitOfWork:
                 request_hash=request.request_hash,
                 created_at=request.created_at,
                 decided_at=request.decided_at,
+                proposal_repository_full_name=(
+                    request.proposal.repository_full_name if request.proposal is not None else None
+                ),
+                proposal_source_branch=(request.proposal.source_branch if request.proposal is not None else None),
+                proposal_base_branch=request.proposal.base_branch if request.proposal is not None else None,
+                proposal_commit_sha=request.proposal.commit_sha if request.proposal is not None else None,
+                proposal_title=request.proposal.title if request.proposal is not None else None,
+                proposal_body=request.proposal.body if request.proposal is not None else None,
+                proposal=request.proposal.to_payload() if request.proposal is not None else None,
+                proposal_hash=request.proposal.content_hash() if request.proposal is not None else None,
             )
             .on_conflict_do_nothing(index_elements=["idempotency_key"])
             .returning(approval_requests.c.id)
@@ -199,6 +210,18 @@ class SqlAlchemyHumanApprovalUnitOfWork:
         rows = self.conn.execute(statement).mappings().all()
         return [self._history_from_row(row) for row in rows]
 
+    def list_requests_for_workflow(self, workflow_run_id: UUID) -> list[ApprovalRequest]:
+        rows = (
+            self.conn.execute(
+                select(approval_requests)
+                .where(approval_requests.c.workflow_run_id == workflow_run_id)
+                .order_by(approval_requests.c.created_at, approval_requests.c.id)
+            )
+            .mappings()
+            .all()
+        )
+        return [self._request_from_row(row) for row in rows]
+
     def list_pending_requests(self) -> list[ApprovalRequest]:
         rows = (
             self.conn.execute(
@@ -272,6 +295,8 @@ class SqlAlchemyHumanApprovalUnitOfWork:
                 content_hash=str(row["content_hash"]),
                 schema_version=int(row["schema_version"]),
             )
+        proposal_raw = row["proposal"]
+        proposal = PullRequestProposal.from_payload(dict(proposal_raw)) if isinstance(proposal_raw, dict) else None
         return ApprovalRequest(
             id=UUID(str(row["id"])),
             workflow_run_id=UUID(str(row["workflow_run_id"])),
@@ -287,6 +312,7 @@ class SqlAlchemyHumanApprovalUnitOfWork:
             created_at=_require_datetime(row["created_at"], "created_at"),
             decided_at=(_require_datetime(row["decided_at"], "decided_at") if row["decided_at"] is not None else None),
             request_hash=str(row["request_hash"]),
+            proposal=proposal,
         )
 
     @staticmethod

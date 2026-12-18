@@ -391,6 +391,31 @@ class RepositoryWorkspaceService:
             uow.rollback()
             raise
 
+    def get_workspace_diff(self, workflow_run_id: UUID, *, max_chars: int = 60_000) -> str:
+        if max_chars <= 0:
+            raise WorkspaceStateError("diff max_chars must be positive")
+        uow = self._uow_factory.create()
+        uow.begin()
+        try:
+            workspace = uow.get_workspace(workflow_run_id)
+            uow.commit()
+        except Exception:
+            uow.rollback()
+            raise
+        if workspace is None:
+            raise WorkspaceNotFoundError("workspace not found")
+        if workspace.base_commit_sha is None or workspace.head_commit_sha is None:
+            raise WorkspaceStateError("workspace has no commit range")
+        path = self._workspace_path(workspace)
+        if not path.is_dir() or path.is_symlink():
+            raise WorkspaceStateError("workspace directory is missing")
+        return self._git.diff_range(
+            path,
+            workspace.base_commit_sha,
+            workspace.head_commit_sha,
+            max_chars=max_chars,
+        )
+
     def complete_workspace(self, workflow_run_id: UUID) -> WorkspaceView:
         uow = self._uow_factory.create()
         uow.begin()
