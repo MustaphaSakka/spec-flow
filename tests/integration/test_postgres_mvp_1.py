@@ -22,9 +22,13 @@ from specflow.bootstrap.mvp import (
     MvpScenarioConfig,
     build_mvp_runtime,
     build_mvp_specification_engine,
+    build_persisted_mvp_runtime,
     run_mvp_scenario,
     seed_workflow_requested,
 )
+from specflow.human_approval.adapters.outbound.identity.local_config import LocalIdentityProvider
+from specflow.human_approval.application.contracts import DecideApprovalCommand
+from specflow.human_approval.domain.value_objects import DecisionOutcome, OperatorPrincipal
 from specflow.shared.ids import Uuid4Generator
 from specflow.specification.adapters.outbound.persistence.tables import approval_bindings, external_references
 from specflow.workflow.adapters.agent_step_executor import SimulatedAgentStepExecutor
@@ -102,7 +106,9 @@ def db_engine(migrated_engine: Engine) -> Iterator[Engine]:
         "specification.validation_reports, specification.approval_bindings, "
         "specification.artifact_versions, specification.artifacts, specification.scopes, "
         "specification.validation_rule_sets, specification.artifact_profiles, "
-        "specification.artifact_type_definitions, github_integration.outbox_events"
+        "specification.artifact_type_definitions, github_integration.outbox_events, "
+        "approval.outbox_events, approval.approval_commands, approval.approval_history, "
+        "approval.approval_decisions, approval.approval_requests"
     )
     with migrated_engine.begin() as connection:
         connection.execute(text(f"TRUNCATE TABLE {tables} RESTART IDENTITY CASCADE"))
@@ -159,6 +165,7 @@ def test_mvp_scenario_full_pipeline_from_issue_to_completed_pull_request(db_engi
         repository_id=101,
         issue_number=42,
         correlation_id="corr-mvp-e2e",
+        config=MvpScenarioConfig(simulated_approvals_enabled=True),
         max_cycles=100,
     )
     view = result.workflow
@@ -230,15 +237,20 @@ def test_mvp_scenario_full_pipeline_from_issue_to_completed_pull_request(db_engi
 
 def test_mvp_spec_and_plan_gates_pause_then_simulated_approval_resumes(db_engine: Engine, tmp_path: Path) -> None:
     clock = MutableClock()
-    specification_engine, gateway = _spec_and_gateway(db_engine, tmp_path, clock)
-    config = MvpScenarioConfig(
-        simulated_approvals_enabled=False,
-        pr_gate_enabled=False,
+    provider = LocalIdentityProvider(
+        {
+            "alice": OperatorPrincipal(
+                operator_id="alice",
+                roles=frozenset({"maintainer"}),
+                permissions=frozenset({"approval.read", "approval.decide"}),
+            )
+        }
     )
-    mvp = build_mvp_runtime(
+    config = MvpScenarioConfig(pr_gate_enabled=False)
+    mvp = build_persisted_mvp_runtime(
         engine=db_engine,
-        specification_engine=specification_engine,
-        approval_gateway=gateway,
+        content_store_path=tmp_path / "persisted-content",
+        identity_provider=provider,
         config=config,
         clock=clock,
         auto_start_maintenance=False,
@@ -253,8 +265,18 @@ def test_mvp_spec_and_plan_gates_pause_then_simulated_approval_resumes(db_engine
     )
     assert spec_view.state == "AWAITING_SPEC_APPROVAL"
     assert [step for step in spec_view.steps if step.state in ("PENDING", "LEASED")] == []
-    approved = mvp.approval_processor.process_pending_approvals()
-    assert approved.decisions == 1 and approved.approved == 1
+    assert mvp.human_approval is not None
+    pending_spec = mvp.human_approval.list_pending_requests("alice")
+    assert len(pending_spec) == 1 and pending_spec[0].gate_type.value == "SPEC"
+    mvp.human_approval.decide(
+        DecideApprovalCommand(
+            request_id=pending_spec[0].id,
+            operator_id="alice",
+            decision=DecisionOutcome.APPROVED,
+            comment="spec ok",
+            idempotency_key="mvp1-spec-approval",
+        )
+    )
 
     plan_view = _run_cycles_until(
         mvp,
@@ -264,8 +286,17 @@ def test_mvp_spec_and_plan_gates_pause_then_simulated_approval_resumes(db_engine
         predicate=lambda view: view.state == "AWAITING_PLAN_APPROVAL",
     )
     assert plan_view.state == "AWAITING_PLAN_APPROVAL"
-    approved_plan = mvp.approval_processor.process_pending_approvals()
-    assert approved_plan.decisions == 1 and approved_plan.approved == 1
+    pending_plan = mvp.human_approval.list_pending_requests("alice")
+    assert len(pending_plan) == 1 and pending_plan[0].gate_type.value == "PLAN"
+    mvp.human_approval.decide(
+        DecideApprovalCommand(
+            request_id=pending_plan[0].id,
+            operator_id="alice",
+            decision=DecisionOutcome.APPROVED,
+            comment="plan ok",
+            idempotency_key="mvp1-plan-approval",
+        )
+    )
 
     completed = _run_cycles_until(
         mvp,
@@ -291,7 +322,7 @@ def test_mvp_spec_and_plan_gates_pause_then_simulated_approval_resumes(db_engine
     assert not any(row[0] == "AWAITING_PR_APPROVAL" for row in transitions)
     bindings = _rows(db_engine, select(approval_bindings.c.approver_id, approval_bindings.c.decision))
     assert len(bindings) == 2
-    assert {str(row.approver_id) for row in bindings} == {"simulated-approver"}
+    assert {str(row.approver_id) for row in bindings} == {"alice"}
     assert {str(row.decision) for row in bindings} == {"APPROVED"}
     suspended_events = _rows(
         db_engine,
@@ -314,7 +345,7 @@ def test_mvp_pr_gate_enabled_and_disabled_configuration(db_engine: Engine, tmp_p
         repository_id=102,
         issue_number=1,
         correlation_id="corr-pr-enabled",
-        config=MvpScenarioConfig(pr_gate_enabled=True),
+        config=MvpScenarioConfig(pr_gate_enabled=True, simulated_approvals_enabled=True),
         max_cycles=100,
     )
     assert enabled.workflow.state == "COMPLETED"
@@ -348,7 +379,7 @@ def test_mvp_pr_gate_enabled_and_disabled_configuration(db_engine: Engine, tmp_p
         repository_id=102,
         issue_number=2,
         correlation_id="corr-pr-disabled",
-        config=MvpScenarioConfig(pr_gate_enabled=False),
+        config=MvpScenarioConfig(pr_gate_enabled=False, simulated_approvals_enabled=True),
         max_cycles=100,
     )
     assert disabled.workflow.state == "COMPLETED"
@@ -522,7 +553,7 @@ def _artifact_shape(specification_engine: Any, scope_id: UUID) -> list[tuple[str
 def test_mvp_testing_and_review_corrections_loop_with_feedback_then_complete(db_engine: Engine, tmp_path: Path) -> None:
     clock = MutableClock()
     specification_engine, gateway = _spec_and_gateway(db_engine, tmp_path, clock)
-    config = MvpScenarioConfig(testing_failures=1, review_changes_requested=1)
+    config = MvpScenarioConfig(testing_failures=1, review_changes_requested=1, simulated_approvals_enabled=True)
     wrapper = _WrappingExecutor(_real_simulated_executor(specification_engine, config))
     mvp = _build_runtime(db_engine, specification_engine, gateway, clock, config, executor=wrapper)
     seed_workflow_requested(db_engine, clock.now(), repository_id=103, issue_number=3, correlation_id="corr-loop")
@@ -556,7 +587,7 @@ def test_mvp_correction_limit_default_and_exhaustion_escalates(db_engine: Engine
     assert MvpScenarioConfig().max_correction_iterations == 3
     clock = MutableClock()
     specification_engine, gateway = _spec_and_gateway(db_engine, tmp_path, clock)
-    config = MvpScenarioConfig(testing_failures=99, max_correction_iterations=2)
+    config = MvpScenarioConfig(testing_failures=99, max_correction_iterations=2, simulated_approvals_enabled=True)
     result = run_mvp_scenario(
         engine=db_engine,
         specification_engine=specification_engine,
@@ -590,7 +621,7 @@ def test_mvp_correction_limit_default_and_exhaustion_escalates(db_engine: Engine
 def test_mvp_artifact_validation_failure_retries_same_step_and_recovers(db_engine: Engine, tmp_path: Path) -> None:
     clock = MutableClock()
     specification_engine, gateway = _spec_and_gateway(db_engine, tmp_path, clock)
-    config = MvpScenarioConfig(product_validation_failures=1)
+    config = MvpScenarioConfig(product_validation_failures=1, simulated_approvals_enabled=True)
     wrapper = _WrappingExecutor(_real_simulated_executor(specification_engine, config))
     mvp = _build_runtime(db_engine, specification_engine, gateway, clock, config, executor=wrapper)
     seed_workflow_requested(db_engine, clock.now(), repository_id=103, issue_number=5, correlation_id="corr-artifact")
@@ -627,7 +658,13 @@ def test_mvp_artifact_validation_failure_retries_same_step_and_recovers(db_engin
 def test_mvp_simulated_spec_plan_and_pr_rejections_correct_then_complete(db_engine: Engine, tmp_path: Path) -> None:
     clock = MutableClock()
     specification_engine, gateway = _spec_and_gateway(db_engine, tmp_path, clock)
-    config = MvpScenarioConfig(spec_rejections=1, plan_rejections=1, pr_rejections=1, max_correction_iterations=3)
+    config = MvpScenarioConfig(
+        spec_rejections=1,
+        plan_rejections=1,
+        pr_rejections=1,
+        max_correction_iterations=3,
+        simulated_approvals_enabled=True,
+    )
     result = run_mvp_scenario(
         engine=db_engine,
         specification_engine=specification_engine,
@@ -660,7 +697,7 @@ def test_mvp_simulated_spec_plan_and_pr_rejections_correct_then_complete(db_engi
 def test_mvp_simulated_gate_rejection_exhaustion_escalates(db_engine: Engine, tmp_path: Path) -> None:
     clock = MutableClock()
     specification_engine, gateway = _spec_and_gateway(db_engine, tmp_path, clock)
-    config = MvpScenarioConfig(spec_rejections=99, max_correction_iterations=1)
+    config = MvpScenarioConfig(spec_rejections=99, max_correction_iterations=1, simulated_approvals_enabled=True)
     result = run_mvp_scenario(
         engine=db_engine,
         specification_engine=specification_engine,
@@ -722,7 +759,7 @@ def test_mvp_agents_and_system_cannot_authorize_human_decisions(db_engine: Engin
 def test_mvp_execution_is_strictly_sequential_one_active_agent_at_a_time(db_engine: Engine, tmp_path: Path) -> None:
     clock = MutableClock()
     specification_engine, gateway = _spec_and_gateway(db_engine, tmp_path, clock)
-    config = MvpScenarioConfig(pr_gate_enabled=False)
+    config = MvpScenarioConfig(pr_gate_enabled=False, simulated_approvals_enabled=True)
     active_counts: list[int] = []
 
     def assert_single_active(request: StepExecutionRequest) -> None:
@@ -759,7 +796,7 @@ def test_mvp_execution_is_strictly_sequential_one_active_agent_at_a_time(db_engi
 def test_mvp_duplicate_request_and_step_replay_are_idempotent(db_engine: Engine, tmp_path: Path) -> None:
     clock = MutableClock()
     specification_engine, gateway = _spec_and_gateway(db_engine, tmp_path, clock)
-    config = MvpScenarioConfig(pr_gate_enabled=False)
+    config = MvpScenarioConfig(pr_gate_enabled=False, simulated_approvals_enabled=True)
     mvp = _build_runtime(db_engine, specification_engine, gateway, clock, config)
     seed_workflow_requested(
         db_engine,
@@ -818,7 +855,7 @@ def test_mvp_duplicate_request_and_step_replay_are_idempotent(db_engine: Engine,
 def test_mvp_transient_executor_error_retries_then_completes(db_engine: Engine, tmp_path: Path) -> None:
     clock = MutableClock()
     specification_engine, gateway = _spec_and_gateway(db_engine, tmp_path, clock)
-    config = MvpScenarioConfig(max_attempts_per_step=3, pr_gate_enabled=False)
+    config = MvpScenarioConfig(max_attempts_per_step=3, pr_gate_enabled=False, simulated_approvals_enabled=True)
     wrapper = _TransientOnceExecutor(_real_simulated_executor(specification_engine, config))
     mvp = _build_runtime(db_engine, specification_engine, gateway, clock, config, executor=wrapper)
     seed_workflow_requested(db_engine, clock.now(), repository_id=106, issue_number=1, correlation_id="corr-retry")
@@ -841,7 +878,7 @@ def test_mvp_transient_executor_error_retries_then_completes(db_engine: Engine, 
 def test_mvp_interrupted_leased_step_recovers_after_lease_expiry(db_engine: Engine, tmp_path: Path) -> None:
     clock = MutableClock()
     specification_engine, gateway = _spec_and_gateway(db_engine, tmp_path, clock)
-    config = MvpScenarioConfig(step_lease_ttl_seconds=30, pr_gate_enabled=False)
+    config = MvpScenarioConfig(step_lease_ttl_seconds=30, pr_gate_enabled=False, simulated_approvals_enabled=True)
     wrapper = _CrashOnceExecutor(_real_simulated_executor(specification_engine, config))
     mvp = _build_runtime(db_engine, specification_engine, gateway, clock, config, executor=wrapper)
     seed_workflow_requested(db_engine, clock.now(), repository_id=106, issue_number=2, correlation_id="corr-crash")
@@ -882,7 +919,7 @@ def test_mvp_clarification_and_refusal_escalate_without_human_decision(
 ) -> None:
     clock = MutableClock()
     specification_engine, gateway = _spec_and_gateway(db_engine, tmp_path, clock)
-    config = MvpScenarioConfig()
+    config = MvpScenarioConfig(simulated_approvals_enabled=True)
     executor = _FixedOutcomeExecutor(outcome, error_code)
     mvp = _build_runtime(db_engine, specification_engine, gateway, clock, config, executor=executor)
     seed_workflow_requested(db_engine, clock.now(), repository_id=106, issue_number=3, correlation_id="corr-escalate")

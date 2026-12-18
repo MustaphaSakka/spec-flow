@@ -165,3 +165,12 @@ MVP-0 ne modifie ni code ni base. Les incréments suivants livreront leurs migra
 - Les agents ne persistent rien : `SimulatedAgentStepExecutor` traduit les sorties validées en commandes M2 avec clés d'idempotence `(workflow_run_id, step_name, attempt)` et détecte les rejeux par hash de contenu déjà validé.
 - Approbations simulées MVP-1 : `SimulatedApprovalProcessor` est un adaptateur de test explicite (identifiant `simulated-approver`, aucune persistance `human_approval`) ; les commandes d'orchestration refusent `AGENT`/`SYSTEM`.
 - Bootstrap dédié `src/specflow/bootstrap/mvp.py` et mode CI déterministe sans LLM/GitHub/sandbox/secrets ; aucun outil réel n'est exécuté en MVP-1.
+
+## Décisions d'implémentation MVP-2
+
+- `human_approval` hexagonal et isolé (schéma `approval`, migration réversible `0005_mvp_2_human_approval`) : demandes `PENDING/APPROVED/REJECTED`, décisions uniques et immuables (contrainte + triggers PostgreSQL), historique append-only, commandes idempotentes, outbox `ApprovalRequested/Granted/Rejected`.
+- Identité locale configurée par fichier JSON avec rôles `maintainer`/`operator` et permissions `approval.read`/`approval.decide` (ou par porte) ; fail-closed ; `simulated-approver` interdit par domaine/configuration/BD ; autorisation locale sans authentification forte (limite documentée, ADR-0026).
+- L'orchestrateur crée les demandes via un port `ApprovalPort` (clé idempotente par porte/version/étape) et reste seul propriétaire de l'état ; `human_approval` ne dépend d'aucun autre contexte ; un pont de composition `specification.approval_bridge` consomme les événements et applique M2 `ApplyApprovalDecision` via un adaptateur `ApprovalGateway` lisant la décision persistée.
+- Décision refusée si l'artefact n'est plus courant/validé/frais via `ArtifactStatusPort` ; décisions concurrentes sérialisées par verrou de ligne ; reprise après redémarrage via outbox durable.
+- CLI opérateur `specflow-approvals` (JSON, sans API/UI) passant par les services applicatifs uniquement.
+- Différé explicitement : `EXPIRED`/`REVOKED`, `ExpireDueApprovals`, `RevokeApproval`, `ExpireApprovalBinding` M2 (ADR-0024), `four-eyes`/OQ-05, OIDC/OAuth (OQ-04).

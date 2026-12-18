@@ -54,6 +54,21 @@ M2_OUTBOX = Table(
 )
 
 
+M3_APPROVAL_OUTBOX = Table(
+    "outbox_events",
+    MetaData(schema="approval"),
+    Column("id", Uuid(as_uuid=True), primary_key=True),
+    Column("aggregate_type", String(100), nullable=False),
+    Column("aggregate_id", Uuid(as_uuid=True), nullable=False),
+    Column("event_type", String(100), nullable=False),
+    Column("schema_version", String(20), nullable=False),
+    Column("payload", JSONB, nullable=False),
+    Column("occurred_at", DateTime(timezone=True), nullable=False),
+    Column("published_at", DateTime(timezone=True), nullable=True),
+    Column("attempts", Integer, nullable=False, server_default="0"),
+)
+
+
 class SqlAlchemyOutboxSource:
     """Adaptateur OutboxSourcePort lié à la connexion du relais (aucun commit autonome)."""
 
@@ -179,3 +194,21 @@ def m1_stats_provider(engine: Engine) -> SqlAlchemyOutboxStatsProvider:
 
 def m2_stats_provider(engine: Engine) -> SqlAlchemyOutboxStatsProvider:
     return SqlAlchemyOutboxStatsProvider(engine=engine, table=M2_OUTBOX, source_module="specification")
+
+
+def m3_approval_source_factory(connection: Connection) -> SqlAlchemyOutboxSource:
+    return SqlAlchemyOutboxSource(
+        connection=connection,
+        table=M3_APPROVAL_OUTBOX,
+        source_module="human_approval",
+        correlation_keys=("correlationId", "correlation_id"),
+        idempotency_keys=("idempotencyKey", "idempotency_key"),
+    )
+
+
+def m3_approval_stats_provider(engine: Engine) -> SqlAlchemyOutboxStatsProvider:
+    return SqlAlchemyOutboxStatsProvider(
+        engine=engine,
+        table=M3_APPROVAL_OUTBOX,
+        source_module="human_approval",
+    )

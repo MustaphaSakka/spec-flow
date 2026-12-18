@@ -29,9 +29,15 @@ from .contracts import (
     WorkflowOutboxEvent,
     WorkflowTransitionRecord,
 )
-from .errors import WorkflowNotFoundError
+from .errors import (
+    ApprovalPortRejectedError,
+    ApprovalPortUnavailableError,
+    WorkflowNotFoundError,
+)
 from .orchestrator import WorkflowConfig
 from .ports import (
+    ApprovalGateRequest,
+    ApprovalPort,
     SddPort,
     StepExecutorPort,
     WorkflowLogger,
@@ -101,6 +107,7 @@ class WorkflowStepService:
         tracer: TechnicalTracer | None = None,
         sdd: SddPort | None = None,
         workflow_config: WorkflowConfig | None = None,
+        approval_port: ApprovalPort | None = None,
     ) -> None:
         self._uow_factory = uow_factory
         self._executor = executor
@@ -113,6 +120,7 @@ class WorkflowStepService:
         self._tracer = tracer if tracer is not None else NoOpTracer()
         self._sdd = sdd
         self._workflow_config = workflow_config or WorkflowConfig()
+        self._approval_port = approval_port
 
     @property
     def worker_id(self) -> str:
@@ -302,6 +310,8 @@ class WorkflowStepService:
                         step_name=step_name,
                         attempt=original_attempt,
                     )
+                    if target is WorkflowState.AWAITING_PR_APPROVAL:
+                        self._request_pr_gate_approval(run, step_id=step_id, now=now)
                 else:
                     uow.save_workflow(run, created=False)
                 self._confirm_fence(uow, step_id, lease_epoch)
@@ -615,6 +625,34 @@ class WorkflowStepService:
         if run.state is WorkflowState.CREATING_PR:
             return (WorkflowState.COMPLETED, "PullRequestCreated", "pull_request_created")
         return None
+
+    def _request_pr_gate_approval(self, run: WorkflowRun, *, step_id: UUID, now: datetime) -> None:
+        if self._approval_port is None:
+            return
+        request = ApprovalGateRequest(
+            workflow_run_id=run.id.value,
+            workflow_step_id=step_id,
+            step_name="review",
+            gate_type="PR",
+            scope_id=run.scope_id,
+            correlation_id=run.correlation_id,
+            idempotency_key=f"approval-gate:{run.id.value}:PR:review:{step_id}",
+        )
+        try:
+            handle = self._approval_port.request_approval(request)
+        except ApprovalPortUnavailableError as exc:
+            raise RuntimeError("approval service unavailable") from exc
+        except ApprovalPortRejectedError as exc:
+            raise RuntimeError("approval request rejected") from exc
+        del now
+        self._metrics.increment("workflow_approval_requests_total")
+        self._logger.info(
+            "workflow_approval_requested",
+            workflow_run_id=str(run.id.value),
+            gate_type="PR",
+            request_id=handle.request_id,
+            correlation_id=run.correlation_id,
+        )
 
     def _mvp_chain_complete(self, scope_id: UUID) -> bool:
         if self._sdd is None:

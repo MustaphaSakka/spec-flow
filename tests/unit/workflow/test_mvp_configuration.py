@@ -28,7 +28,7 @@ def test_mvp_scenario_config_defaults_and_validation() -> None:
     assert config.profile_version == 1
     assert config.max_correction_iterations == 3
     assert config.pr_gate_enabled is True
-    assert config.simulated_approvals_enabled is True
+    assert config.simulated_approvals_enabled is False
     with pytest.raises(ValueError):
         MvpScenarioConfig(max_correction_iterations=0)
     with pytest.raises(ValueError):

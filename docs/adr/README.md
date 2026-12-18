@@ -31,6 +31,7 @@ Chaque décision structurante est consignée dans un ADR : **contexte**, **déci
 | [ADR-0023](0023-decoupage-m3-increments.md) | Découpage de M3 en deux incréments livrables (M3.1 / M3.2) | Accepté (M3) | M3, delivery |
 | [ADR-0024](0024-extension-additive-expiration-liaison-approbation.md) | Extension additive M2 : commande explicite d'expiration d'une liaison d'approbation | Accepté (M3, exception autorisée) | M3, M2, approbation |
 | [ADR-0025](0025-mvp-agentic-pipeline-deterministic-orchestration.md) | MVP Agentic Pipeline and Deterministic Orchestration | Accepté (MVP-0) | MVP, orchestration, agents, approbation |
+| [ADR-0026](0026-mvp-2-approbations-humaines-persistees-identite-locale.md) | MVP-2 : approbations humaines persistées minimales et identité locale | Accepté (MVP-2) | MVP, human_approval, sécurité |
 
 ## Conventions
 

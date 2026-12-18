@@ -47,6 +47,8 @@ from .contracts import (
     WorkflowTransitionRecord,
 )
 from .errors import (
+    ApprovalPortRejectedError,
+    ApprovalPortUnavailableError,
     IdempotencyConflictError,
     SddReferenceNotFoundError,
     SddUnavailableError,
@@ -55,6 +57,8 @@ from .errors import (
     WorkflowNotFoundError,
 )
 from .ports import (
+    ApprovalGateRequest,
+    ApprovalPort,
     GatePolicy,
     SddPort,
     WorkflowLogger,
@@ -122,6 +126,7 @@ class WorkflowOrchestratorService:
         metrics: WorkflowMetrics,
         config: WorkflowConfig | None = None,
         gate_policy: GatePolicy | None = None,
+        approval_port: ApprovalPort | None = None,
         tracer: TechnicalTracer | None = None,
     ) -> None:
         self._uow_factory = uow_factory
@@ -132,6 +137,7 @@ class WorkflowOrchestratorService:
         self._metrics = metrics
         self._config = config or WorkflowConfig()
         self._gate_policy = gate_policy or DefaultGatePolicy()
+        self._approval_port = approval_port
         self._tracer = tracer if tracer is not None else NoOpTracer()
 
     # ------------------------------------------------------------------ events
@@ -291,7 +297,7 @@ class WorkflowOrchestratorService:
         if self._enforce_duration_limit(uow, run, now):
             return
         if event_type == "ArtifactValidated":
-            self._apply_artifact_validated(uow, run, artifact_type, message, now)
+            self._apply_artifact_validated(uow, run, artifact_type, message, now, payload)
         elif event_type == "ArtifactApproved":
             self._apply_artifact_approved(uow, run, artifact_type, message, now)
         elif event_type in ("ArtifactSuperseded", "ArtifactBecameStale"):
@@ -323,6 +329,7 @@ class WorkflowOrchestratorService:
         artifact_type: str,
         message: InboxMessage,
         now: datetime,
+        payload: ArtifactEventPayload,
     ) -> None:
         applied = 0
         while applied < 2:
@@ -360,6 +367,16 @@ class WorkflowOrchestratorService:
                     reason_code=f"{artifact_type.lower()}_validated",
                     causation_id=str(message.envelope.event_id),
                 )
+                if target is WorkflowState.AWAITING_SPEC_APPROVAL:
+                    self._request_artifact_gate(
+                        run,
+                        gate_type="SPEC",
+                        step_name="specify",
+                        artifact_type=artifact_type,
+                        payload=payload,
+                        message=message,
+                        now=now,
+                    )
                 return
             if run.state is WorkflowState.ARCHITECTING and artifact_type in (
                 "ARCHITECTURE_DOCUMENT",
@@ -399,6 +416,16 @@ class WorkflowOrchestratorService:
                     reason_code="implementation_plan_validated",
                     causation_id=str(message.envelope.event_id),
                 )
+                if target is WorkflowState.AWAITING_PLAN_APPROVAL:
+                    self._request_artifact_gate(
+                        run,
+                        gate_type="PLAN",
+                        step_name="plan",
+                        artifact_type=artifact_type,
+                        payload=payload,
+                        message=message,
+                        now=now,
+                    )
                 return
             self._logger.info(
                 "workflow_artifact_validated_ignored",
@@ -407,6 +434,82 @@ class WorkflowOrchestratorService:
                 artifact_type=artifact_type,
             )
             return
+
+    def _request_artifact_gate(
+        self,
+        run: WorkflowRun,
+        *,
+        gate_type: str,
+        step_name: str,
+        artifact_type: str,
+        payload: ArtifactEventPayload,
+        message: InboxMessage,
+        now: datetime,
+    ) -> None:
+        del now
+        if self._approval_port is None:
+            return
+        ref = payload.artifact_ref
+        if ref is None or payload.version_id is None:
+            raise PermanentMessageError("missing_artifact_ref")
+        step_id = None
+        for step in reversed(run.steps):
+            if step.step_name.value == step_name:
+                step_id = step.id.value
+                break
+        request = ApprovalGateRequest(
+            workflow_run_id=run.id.value,
+            workflow_step_id=step_id,
+            step_name=step_name,
+            gate_type=gate_type,
+            scope_id=run.scope_id,
+            artifact_id=ref.artifact_id,
+            artifact_type=artifact_type,
+            artifact_version=ref.version,
+            artifact_version_id=payload.version_id,
+            content_hash=ref.content_hash,
+            schema_version=ref.schema_version,
+            correlation_id=run.correlation_id,
+            idempotency_key=(
+                f"approval-gate:{run.id.value}:{gate_type}:{ref.artifact_id}:"
+                f"v{ref.version}:{ref.content_hash}"
+            ),
+        )
+        try:
+            handle = self._approval_port.request_approval(request)
+        except ApprovalPortRejectedError as exc:
+            self._logger.error(
+                "workflow_approval_request_rejected",
+                workflow_run_id=str(run.id.value),
+                gate_type=gate_type,
+                error_message=str(exc),
+            )
+            raise PermanentMessageError("approval_request_rejected") from exc
+        except ApprovalPortUnavailableError as exc:
+            self._logger.error(
+                "workflow_approval_request_unavailable",
+                workflow_run_id=str(run.id.value),
+                gate_type=gate_type,
+                error_message=str(exc),
+            )
+            raise TransientMessageError("approval_service_unavailable") from exc
+        except Exception as exc:
+            self._logger.error(
+                "workflow_approval_request_failed",
+                workflow_run_id=str(run.id.value),
+                gate_type=gate_type,
+                error_type=type(exc).__name__,
+                error_message=str(exc),
+            )
+            raise TransientMessageError(f"approval_port_error:{type(exc).__name__}") from exc
+        self._logger.info(
+            "workflow_approval_requested",
+            workflow_run_id=str(run.id.value),
+            gate_type=gate_type,
+            request_id=handle.request_id,
+            correlation_id=run.correlation_id,
+            causation_event_id=str(message.envelope.event_id),
+        )
 
     def _apply_artifact_approved(
         self,

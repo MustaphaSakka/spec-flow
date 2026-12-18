@@ -12,6 +12,9 @@ from specflow.event_delivery.adapters.persistence.tables import (
 from specflow.github_integration.adapters.outbound.persistence.tables import (
     metadata as github_metadata,
 )
+from specflow.human_approval.adapters.outbound.persistence.tables import (
+    metadata as approval_metadata,
+)
 from specflow.specification.adapters.outbound.persistence.tables import (
     metadata as specification_metadata,
 )
@@ -23,7 +26,13 @@ config = context.config
 if config.config_file_name is not None:
     fileConfig(config.config_file_name)
 
-target_metadata = [github_metadata, specification_metadata, eventing_metadata, workflow_metadata]
+target_metadata = [
+    github_metadata,
+    specification_metadata,
+    eventing_metadata,
+    workflow_metadata,
+    approval_metadata,
+]
 
 
 def _database_url() -> str:

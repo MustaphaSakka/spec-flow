@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -12,6 +13,13 @@ from ..agent_execution.adapters.simulated import (
     default_simulated_agents,
 )
 from ..agent_execution.application.runtime import AgentRuntime
+from ..bootstrap.approval_bridge import ApprovalBridgeHandler
+from ..bootstrap.human_approval import (
+    HumanApprovalGatewayAdapter,
+    SpecificationArtifactStatusAdapter,
+    WorkflowApprovalPortAdapter,
+    build_human_approval_service,
+)
 from ..event_delivery.adapters.observability import (
     InMemoryMetricsCollector,
     JsonDeliveryLogger,
@@ -21,6 +29,9 @@ from ..event_delivery.adapters.persistence.inbox_store import SqlAlchemyInboxPar
 from ..github_integration.adapters.outbound.persistence.tables import (
     outbox_events as github_outbox_events,
 )
+from ..human_approval.adapters.outbound.identity.local_config import LocalIdentityProvider
+from ..human_approval.application.ports import IdentityProviderPort
+from ..human_approval.application.service import HumanApprovalService
 from ..shared.clock import Clock, SystemClock
 from ..shared.ids import IdGenerator, Uuid4Generator
 from ..shared.tracing import TechnicalTracer
@@ -51,7 +62,7 @@ class MvpScenarioConfig:
     max_attempts_per_step: int = 3
     max_correction_iterations: int = 3
     pr_gate_enabled: bool = True
-    simulated_approvals_enabled: bool = True
+    simulated_approvals_enabled: bool = False
     testing_failures: int = 0
     review_changes_requested: int = 0
     product_validation_failures: int = 0
@@ -77,11 +88,14 @@ class MvpScenarioConfig:
 @dataclass(frozen=True)
 class MvpRuntime:
     runtime: WorkflowRuntime
-    approval_processor: SimulatedApprovalProcessor
+    approval_processor: SimulatedApprovalProcessor | None
     agent_runtime: AgentRuntime
     step_executor: StepExecutorPort
     sdd_port: SpecificationEngineSddPort
     config: MvpScenarioConfig
+    human_approval: HumanApprovalService | None = None
+    specification_engine: SpecificationEngine | None = None
+    approval_gateway_adapter: HumanApprovalGatewayAdapter | None = None
 
 
 @dataclass(frozen=True)
@@ -118,7 +132,7 @@ def build_mvp_runtime(
     *,
     engine: Engine,
     specification_engine: SpecificationEngine,
-    approval_gateway: InMemoryApprovalGateway,
+    approval_gateway: InMemoryApprovalGateway | None = None,
     config: MvpScenarioConfig | None = None,
     clock: Clock | None = None,
     id_generator: IdGenerator | None = None,
@@ -127,6 +141,9 @@ def build_mvp_runtime(
     tracer: TechnicalTracer | None = None,
     auto_start_maintenance: bool = False,
     executor: StepExecutorPort | None = None,
+    identity_provider: IdentityProviderPort | None = None,
+    human_approval_service: HumanApprovalService | None = None,
+    approval_gateway_adapter: HumanApprovalGatewayAdapter | None = None,
 ) -> MvpRuntime:
     active_config = config if config is not None else MvpScenarioConfig()
     runtime_clock = clock if clock is not None else SystemClock()
@@ -150,21 +167,61 @@ def build_mvp_runtime(
     agent_runtime = AgentRuntime(agents, tracer=runtime_tracer)
     simulated_executor = SimulatedAgentStepExecutor(runtime=agent_runtime, sdd=sdd_port)
     step_executor: StepExecutorPort = executor if executor is not None else simulated_executor
-    approval_processor = SimulatedApprovalProcessor(
-        engine=engine,
-        specification_engine=specification_engine,
-        approval_gateway=approval_gateway,
-        uow_factory=workflow_uow_factory,
-        clock=runtime_clock,
-        logger=runtime_logger,
-        metrics=runtime_metrics,
-        config=SimulatedApprovalConfig(
-            spec_rejections=active_config.spec_rejections,
-            plan_rejections=active_config.plan_rejections,
-            pr_rejections=active_config.pr_rejections,
-            inbox_max_attempts=active_config.inbox_max_attempts,
-        ),
-    )
+
+    approval_processor: SimulatedApprovalProcessor | None = None
+    approval_port: WorkflowApprovalPortAdapter | None = None
+    bridge_handler: ApprovalBridgeHandler | None = None
+    simulated_approvals: Callable[[], int] | None = None
+    service: HumanApprovalService | None = human_approval_service
+    gateway_adapter: HumanApprovalGatewayAdapter | None = approval_gateway_adapter
+    approval_outbox_enabled = False
+
+    if active_config.simulated_approvals_enabled:
+        gateway = approval_gateway if approval_gateway is not None else InMemoryApprovalGateway()
+        approval_processor = SimulatedApprovalProcessor(
+            engine=engine,
+            specification_engine=specification_engine,
+            approval_gateway=gateway,
+            uow_factory=workflow_uow_factory,
+            clock=runtime_clock,
+            logger=runtime_logger,
+            metrics=runtime_metrics,
+            config=SimulatedApprovalConfig(
+                spec_rejections=active_config.spec_rejections,
+                plan_rejections=active_config.plan_rejections,
+                pr_rejections=active_config.pr_rejections,
+                inbox_max_attempts=active_config.inbox_max_attempts,
+            ),
+        )
+        processor = approval_processor
+
+        def _run_simulated_approvals() -> int:
+            return processor.process_pending_approvals().decisions
+
+        simulated_approvals = _run_simulated_approvals
+    else:
+        if service is None:
+            artifact_status_port = SpecificationArtifactStatusAdapter(specification_engine)
+            service = build_human_approval_service(
+                engine=engine,
+                identity_provider=identity_provider or LocalIdentityProvider({}),
+                artifact_status_port=artifact_status_port,
+                clock=runtime_clock,
+                id_generator=runtime_ids,
+                logger=runtime_logger,
+                metrics=runtime_metrics,
+                tracer=runtime_tracer,
+            )
+        approval_port = WorkflowApprovalPortAdapter(service)
+        bridge_handler = ApprovalBridgeHandler(
+            engine=engine,
+            specification_engine=specification_engine,
+            clock=runtime_clock,
+            logger=runtime_logger,
+            metrics=runtime_metrics,
+        )
+        approval_outbox_enabled = True
+
     workflow_config = WorkflowConfig(
         profile_key=active_config.profile_key,
         profile_version=active_config.profile_version,
@@ -188,11 +245,10 @@ def build_mvp_runtime(
         tracer=runtime_tracer,
         maintenance_config=active_config.maintenance_config,
         auto_start_maintenance=auto_start_maintenance,
-        simulated_approvals=(
-            (lambda: approval_processor.process_pending_approvals().decisions)
-            if active_config.simulated_approvals_enabled
-            else None
-        ),
+        simulated_approvals=simulated_approvals,
+        approval_port=approval_port,
+        approval_bridge_handler=bridge_handler,
+        approval_outbox_enabled=approval_outbox_enabled,
     )
     return MvpRuntime(
         runtime=runtime,
@@ -201,6 +257,74 @@ def build_mvp_runtime(
         step_executor=step_executor,
         sdd_port=sdd_port,
         config=active_config,
+        human_approval=service if not active_config.simulated_approvals_enabled else None,
+        specification_engine=specification_engine,
+        approval_gateway_adapter=gateway_adapter,
+    )
+
+
+def build_persisted_mvp_runtime(
+    *,
+    engine: Engine,
+    content_store_path: Path,
+    identity_provider: IdentityProviderPort,
+    config: MvpScenarioConfig | None = None,
+    clock: Clock | None = None,
+    id_generator: IdGenerator | None = None,
+    logger: JsonDeliveryLogger | None = None,
+    metrics: InMemoryMetricsCollector | None = None,
+    tracer: TechnicalTracer | None = None,
+    auto_start_maintenance: bool = False,
+    executor: StepExecutorPort | None = None,
+) -> MvpRuntime:
+    """Compose le runtime MVP-2 avec approbations humaines réellement persistées (schéma approval)."""
+    active_config = config if config is not None else MvpScenarioConfig()
+    if active_config.simulated_approvals_enabled:
+        raise ValueError("persisted MVP runtime requires simulated_approvals_enabled=False")
+    runtime_clock = clock if clock is not None else SystemClock()
+    runtime_ids = id_generator if id_generator is not None else Uuid4Generator()
+    runtime_logger = logger if logger is not None else JsonDeliveryLogger()
+    runtime_metrics = metrics if metrics is not None else InMemoryMetricsCollector()
+    runtime_tracer = tracer if tracer is not None else OpenTelemetryTracer()
+
+    artifact_status_port = SpecificationArtifactStatusAdapter()
+    service = build_human_approval_service(
+        engine=engine,
+        identity_provider=identity_provider,
+        artifact_status_port=artifact_status_port,
+        clock=runtime_clock,
+        id_generator=runtime_ids,
+        logger=runtime_logger,
+        metrics=runtime_metrics,
+        tracer=runtime_tracer,
+    )
+    gateway_adapter = HumanApprovalGatewayAdapter(service)
+    specification_engine = SpecificationEngine(
+        uow_factory=SqlAlchemySpecificationUnitOfWorkFactory(engine),
+        content_store=FileSystemContentStore(content_store_path),
+        schema_validator=JsonSchema202012Validator(),
+        approval_gateway=gateway_adapter,
+        semantic_analysis=None,
+        clock=runtime_clock,
+        id_generator=runtime_ids,
+    )
+    specification_engine.seed_builtin_configuration()
+    artifact_status_port.bind(specification_engine)
+    return build_mvp_runtime(
+        engine=engine,
+        specification_engine=specification_engine,
+        approval_gateway=None,
+        config=active_config,
+        clock=runtime_clock,
+        id_generator=runtime_ids,
+        logger=runtime_logger,
+        metrics=runtime_metrics,
+        tracer=runtime_tracer,
+        auto_start_maintenance=auto_start_maintenance,
+        executor=executor,
+        identity_provider=identity_provider,
+        human_approval_service=service,
+        approval_gateway_adapter=gateway_adapter,
     )
 
 
@@ -269,8 +393,8 @@ def seed_workflow_requested(
 def run_mvp_scenario(
     *,
     engine: Engine,
-    specification_engine: SpecificationEngine,
-    approval_gateway: InMemoryApprovalGateway,
+    specification_engine: SpecificationEngine | None = None,
+    approval_gateway: InMemoryApprovalGateway | None = None,
     config: MvpScenarioConfig | None = None,
     clock: Clock | None = None,
     repository_id: int = 101,
@@ -279,19 +403,40 @@ def run_mvp_scenario(
     idempotency_key: str | None = None,
     max_cycles: int = 100,
     auto_start_maintenance: bool = False,
+    identity_provider: IdentityProviderPort | None = None,
+    content_store_path: Path | None = None,
 ) -> MvpScenarioResult:
     """Scénario automatisé : lance un WorkflowRequested de test et observe jusqu'à l'état final."""
     if auto_start_maintenance:
         raise ValueError("scenario observation requires synchronous maintenance cycles (auto_start_maintenance=False)")
     runtime_clock = clock if clock is not None else SystemClock()
-    mvp = build_mvp_runtime(
-        engine=engine,
-        specification_engine=specification_engine,
-        approval_gateway=approval_gateway,
-        config=config,
-        clock=runtime_clock,
-        auto_start_maintenance=False,
-    )
+    active_config = config if config is not None else MvpScenarioConfig()
+    if active_config.simulated_approvals_enabled:
+        if specification_engine is None:
+            raise ValueError("simulated MVP scenario requires specification_engine")
+        mvp = build_mvp_runtime(
+            engine=engine,
+            specification_engine=specification_engine,
+            approval_gateway=approval_gateway,
+            config=active_config,
+            clock=runtime_clock,
+            auto_start_maintenance=False,
+        )
+    else:
+        del specification_engine, approval_gateway
+        if identity_provider is None or content_store_path is None:
+            raise ValueError(
+                "persisted MVP scenario requires identity_provider and content_store_path "
+                "(or set simulated_approvals_enabled=True for legacy MVP-1 simulation)"
+            )
+        mvp = build_persisted_mvp_runtime(
+            engine=engine,
+            content_store_path=content_store_path,
+            identity_provider=identity_provider,
+            config=active_config,
+            clock=runtime_clock,
+            auto_start_maintenance=False,
+        )
     seed_workflow_requested(
         engine,
         runtime_clock.now(),

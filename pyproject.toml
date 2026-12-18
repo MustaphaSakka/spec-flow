@@ -31,6 +31,9 @@ dev = [
     "types-jsonschema>=4.26.0.20261006",
 ]
 
+[project.scripts]
+specflow-approvals = "specflow.bootstrap.human_approval_cli:main"
+
 [tool.hatch.build.targets.wheel]
 packages = ["src/specflow"]
 
@@ -140,6 +143,7 @@ forbidden_modules = [
     "specflow.specification.adapters",
     "specflow.specification.bootstrap",
     "specflow.github_integration",
+    "specflow.human_approval",
     "specflow.bootstrap",
 ]
 
@@ -160,6 +164,7 @@ forbidden_modules = [
     "specflow.specification.adapters",
     "specflow.specification.bootstrap",
     "specflow.github_integration",
+    "specflow.human_approval",
     "specflow.bootstrap",
 ]
 
@@ -168,7 +173,12 @@ id = "specification-adapters-ignore-bootstrap"
 name = "Les adaptateurs specification ne dépendent pas du bootstrap"
 type = "forbidden"
 source_modules = ["specflow.specification.adapters"]
-forbidden_modules = ["specflow.specification.bootstrap", "specflow.github_integration", "specflow.bootstrap"]
+forbidden_modules = [
+    "specflow.specification.bootstrap",
+    "specflow.github_integration",
+    "specflow.human_approval",
+    "specflow.bootstrap",
+]
 
 [[tool.importlinter.contracts]]
 id = "specification-layers"
@@ -241,6 +251,7 @@ forbidden_modules = [
     "specflow.github_integration",
     "specflow.specification",
     "specflow.agent_execution",
+    "specflow.human_approval",
     "specflow.bootstrap",
 ]
 
@@ -269,6 +280,7 @@ forbidden_modules = [
     "specflow.github_integration",
     "specflow.specification",
     "specflow.agent_execution",
+    "specflow.human_approval",
     "specflow.bootstrap",
 ]
 
@@ -291,6 +303,7 @@ forbidden_modules = [
     "specflow.specification.adapters",
     "specflow.specification.bootstrap",
     "specflow.agent_execution.adapters",
+    "specflow.human_approval",
 ]
 
 [[tool.importlinter.contracts]]
@@ -329,6 +342,7 @@ forbidden_modules = [
     "specflow.specification",
     "specflow.github_integration",
     "specflow.event_delivery",
+    "specflow.human_approval",
     "specflow.bootstrap",
 ]
 
@@ -355,6 +369,7 @@ forbidden_modules = [
     "specflow.specification",
     "specflow.github_integration",
     "specflow.event_delivery",
+    "specflow.human_approval",
     "specflow.bootstrap",
 ]
 
@@ -381,6 +396,7 @@ forbidden_modules = [
     "specflow.specification",
     "specflow.github_integration",
     "specflow.event_delivery",
+    "specflow.human_approval",
     "specflow.bootstrap",
 ]
 
@@ -392,4 +408,89 @@ layers = [
     "specflow.agent_execution.adapters",
     "specflow.agent_execution.application",
     "specflow.agent_execution.domain",
+]
+
+[[tool.importlinter.contracts]]
+id = "human-approval-domain-is-pure"
+name = "Le domaine human_approval ne dépend d'aucun framework, ni de la persistance, ni d'autres contextes"
+type = "forbidden"
+source_modules = ["specflow.human_approval.domain"]
+forbidden_modules = [
+    "fastapi",
+    "starlette",
+    "pydantic",
+    "pydantic_settings",
+    "sqlalchemy",
+    "alembic",
+    "psycopg",
+    "httpx",
+    "opentelemetry",
+    "openai",
+    "anthropic",
+    "langchain",
+    "langgraph",
+    "langfuse",
+    "specflow.workflow",
+    "specflow.specification",
+    "specflow.github_integration",
+    "specflow.event_delivery",
+    "specflow.bootstrap",
+]
+
+[[tool.importlinter.contracts]]
+id = "human-approval-application-ignores-adapters"
+name = "L'application human_approval ne dépend ni des adaptateurs, ni d'autres contextes, ni du bootstrap"
+type = "forbidden"
+source_modules = ["specflow.human_approval.application"]
+forbidden_modules = [
+    "fastapi",
+    "starlette",
+    "sqlalchemy",
+    "alembic",
+    "psycopg",
+    "httpx",
+    "opentelemetry",
+    "openai",
+    "anthropic",
+    "langchain",
+    "langgraph",
+    "langfuse",
+    "specflow.human_approval.adapters",
+    "specflow.workflow",
+    "specflow.specification",
+    "specflow.github_integration",
+    "specflow.event_delivery",
+    "specflow.bootstrap",
+]
+
+[[tool.importlinter.contracts]]
+id = "human-approval-adapters-ignore-bootstrap"
+name = "Les adaptateurs human_approval ne dépendent ni du bootstrap, ni d'autres contextes"
+type = "forbidden"
+source_modules = ["specflow.human_approval.adapters"]
+forbidden_modules = [
+    "fastapi",
+    "starlette",
+    "httpx",
+    "opentelemetry",
+    "openai",
+    "anthropic",
+    "langchain",
+    "langgraph",
+    "langfuse",
+    "specflow.workflow",
+    "specflow.specification",
+    "specflow.github_integration",
+    "specflow.event_delivery",
+    "specflow.bootstrap",
+]
+
+[[tool.importlinter.contracts]]
+id = "human-approval-layers"
+name = "Couches hexagonales du module human_approval"
+type = "layers"
+layers = [
+    "specflow.human_approval.adapters",
+    "specflow.human_approval.application",
+    "specflow.human_approval.domain",
 ]

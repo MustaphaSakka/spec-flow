@@ -18,6 +18,8 @@ from ...event_delivery.adapters.outbox_sources import (
     m1_stats_provider,
     m2_source_factory,
     m2_stats_provider,
+    m3_approval_source_factory,
+    m3_approval_stats_provider,
 )
 from ...event_delivery.adapters.persistence.inbox_store import (
     SqlAlchemyInboxParticipant,
@@ -28,7 +30,7 @@ from ...event_delivery.adapters.persistence.maintenance_store import (
 )
 from ...event_delivery.adapters.persistence.relay_uow import SqlAlchemyRelayUnitOfWorkFactory
 from ...event_delivery.adapters.subscriptions import StaticSubscriptionRegistry
-from ...event_delivery.application.contracts import RetryPolicy, Subscription
+from ...event_delivery.application.contracts import MessageHandler, RetryPolicy, Subscription
 from ...event_delivery.application.inbox_worker import InboxWorker
 from ...event_delivery.application.maintenance import EventDeliveryMaintenanceService
 from ...event_delivery.application.relay import OutboxRelay
@@ -48,7 +50,7 @@ from ..application.orchestrator import (
     WorkflowConfig,
     WorkflowOrchestratorService,
 )
-from ..application.ports import GatePolicy, SddPort, StepExecutorPort
+from ..application.ports import ApprovalPort, GatePolicy, SddPort, StepExecutorPort
 from ..application.step_service import WorkflowStepService, WorkflowStepServiceConfig
 from .config import WorkflowSettings
 from .maintenance import MaintenanceConfig, MaintenanceRunner
@@ -68,6 +70,7 @@ class WorkflowRuntime:
     logger: JsonDeliveryLogger
     metrics: InMemoryMetricsCollector
     tracer: TechnicalTracer
+    approval_bridge_worker: InboxWorker | None = None
 
     def start_maintenance(self) -> None:
         self.maintenance_runner.start()
@@ -124,6 +127,10 @@ def build_workflow_runtime(
     auto_start_maintenance: bool = True,
     maintenance_monotonic: Callable[[], float] | None = None,
     simulated_approvals: Callable[[], int] | None = None,
+    approval_port: ApprovalPort | None = None,
+    approval_bridge_handler: MessageHandler | None = None,
+    approval_bridge_consumer_name: str = "specification.approval_bridge",
+    approval_outbox_enabled: bool = False,
 ) -> WorkflowRuntime:
     runtime_clock = clock if clock is not None else SystemClock()
     runtime_ids = id_generator if id_generator is not None else Uuid4Generator()
@@ -146,6 +153,7 @@ def build_workflow_runtime(
         metrics=collector,
         config=effective_workflow_config,
         gate_policy=gate_policy or DefaultGatePolicy(),
+        approval_port=approval_port,
         tracer=runtime_tracer,
     )
     step_service = WorkflowStepService(
@@ -160,15 +168,28 @@ def build_workflow_runtime(
         tracer=runtime_tracer,
         sdd=effective_sdd_port,
         workflow_config=effective_workflow_config,
+        approval_port=approval_port,
     )
 
     subscriptions = StaticSubscriptionRegistry()
     workflow_subscription = Subscription(consumer_name=WORKFLOW_CONSUMER_NAME, max_attempts=inbox_max_attempts)
     for source_module, event_type in SUPPORTED_EVENTS:
         subscriptions.register(source_module, event_type, workflow_subscription)
+    if approval_bridge_handler is not None:
+        bridge_subscription = Subscription(
+            consumer_name=approval_bridge_consumer_name,
+            max_attempts=inbox_max_attempts,
+        )
+        for event_type in ("ApprovalGranted", "ApprovalRejected"):
+            subscriptions.register("human_approval", event_type, bridge_subscription)
+    source_factories = [m1_source_factory, m2_source_factory]
+    outbox_stats: tuple[object, ...] = (m1_stats_provider(engine), m2_stats_provider(engine))
+    if approval_outbox_enabled:
+        source_factories.append(m3_approval_source_factory)
+        outbox_stats = (*outbox_stats, m3_approval_stats_provider(engine))
 
     relay = OutboxRelay(
-        uow_factory=SqlAlchemyRelayUnitOfWorkFactory(engine, [m1_source_factory, m2_source_factory]),
+        uow_factory=SqlAlchemyRelayUnitOfWorkFactory(engine, source_factories),
         subscriptions=subscriptions,
         clock=runtime_clock,
         logger=logger,
@@ -190,9 +211,25 @@ def build_workflow_runtime(
         rng=worker_rng,
         tracer=runtime_tracer,
     )
+    bridge_worker: InboxWorker | None = None
+    if approval_bridge_handler is not None:
+        bridge_worker = InboxWorker(
+            store=SqlAlchemyInboxWorkerStore(engine),
+            handler=approval_bridge_handler,
+            consumer_name=approval_bridge_consumer_name,
+            worker_id=f"{worker_id}:approval-bridge",
+            clock=runtime_clock,
+            logger=logger,
+            metrics=collector,
+            lease_ttl_seconds=inbox_lease_ttl_seconds,
+            heartbeat_interval_seconds=inbox_heartbeat_interval_seconds,
+            retry_policy=inbox_retry_policy,
+            rng=worker_rng,
+            tracer=runtime_tracer,
+        )
     maintenance = EventDeliveryMaintenanceService(
         store=SqlAlchemyEventDeliveryMaintenanceStore(engine),
-        outbox_stats=(m1_stats_provider(engine), m2_stats_provider(engine)),
+        outbox_stats=outbox_stats,  # type: ignore[arg-type]
         logger=logger,
         metrics=collector,
         retry_policy=inbox_retry_policy,
@@ -209,6 +246,7 @@ def build_workflow_runtime(
         config=maintenance_config,
         monotonic=maintenance_monotonic if maintenance_monotonic is not None else time.monotonic,
         simulated_approvals=simulated_approvals,
+        extra_inbox_workers=(bridge_worker,) if bridge_worker is not None else (),
     )
     runtime = WorkflowRuntime(
         orchestrator=orchestrator,
@@ -221,6 +259,7 @@ def build_workflow_runtime(
         logger=logger,
         metrics=collector,
         tracer=runtime_tracer,
+        approval_bridge_worker=bridge_worker,
     )
     if auto_start_maintenance:
         maintenance_runner.start()

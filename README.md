@@ -2,7 +2,7 @@
 
 **Plateforme multi-agent de développement logiciel pilotée par les spécifications (Spec-Driven Development), de la GitHub Issue à la Pull Request.**
 
-> Statut : **M0 — validé et archivé ; M1 — implémenté** (archivage OpenSpec en attente de revue) ; **M2 — Production SDD Engine : implémenté** (revue et archivage OpenSpec en attente) ; **M3 — Workflow Orchestration & Human Approval : M3.1 implémenté et testé** (Event Delivery + Workflow Orchestrator), **M3.2 non démarré** (Human Approval réel, `ExpireApprovalBinding`, ponts SDD) ; **MVP-1 implémenté et testé** (orchestration déterministe avec 8 agents simulés, en attente de revue) ; **MVP-2 à MVP-5 non démarrés**.
+> Statut : **M0 — validé et archivé ; M1 — implémenté** (archivage OpenSpec en attente de revue) ; **M2 — Production SDD Engine : implémenté** (revue et archivage OpenSpec en attente) ; **M3 — Workflow Orchestration & Human Approval : M3.1 implémenté et testé** (Event Delivery + Workflow Orchestrator), **M3.2 non démarré** (Human Approval réel, `ExpireApprovalBinding`, ponts SDD) ; **MVP-1 implémenté et testé** (orchestration déterministe avec 8 agents simulés, en attente de revue) ; **MVP-2 implémenté et testé** (approbations humaines persistées minimales, identité locale et CLI opérateur, en attente de revue) ; **MVP-3 à MVP-5 non démarrés**.
 
 ## Vision
 
@@ -163,3 +163,24 @@ MVP-1 implémente l'orchestration déterministe séquentielle des 8 agents simul
 - Bootstrap `src/specflow/bootstrap/mvp.py` et scénario déterministe `run_mvp_scenario` sans LLM, GitHub sortant, sandbox réelle, API/UI ni secret.
 
 Limites assumées : approbations simulées en mémoire (MVP-2), agents sans LLM (MVP-3), code/tests simulés sans workspace/sandbox (MVP-4), revue/PR simulées sans GitHub App ni création réelle (MVP-5). Voir `docs/architecture/agents.md` §6 et `docs/architecture/workflow-orchestrator.md` §12.
+
+## MVP-2 — Approbations humaines persistées (sous-ensemble minimal)
+
+- Bounded context `src/specflow/human_approval/` + schéma `approval` (migration réversible `0005_mvp_2_human_approval`) : demandes `SPEC`/`PLAN`/`PR`, décisions humaines uniques et immuables (`APPROVED`/`REJECTED`), historique d'audit append-only, commandes idempotentes, outbox `ApprovalRequested/Granted/Rejected`, contraintes et triggers PostgreSQL.
+- Identité locale configurée par fichier JSON (rôles `maintainer`/`operator`, permissions `approval.read`/`approval.decide` par porte), fail-closed ; `simulated-approver` interdit pour les approbations réelles ; limite documentée : autorisation locale sans OIDC/OAuth.
+- Intégration workflow par port `ApprovalPort` et événements : demandes créées à l'entrée des portes, pont SDD `specification.approval_bridge` appliquant `ApplyApprovalDecision` M2, rejets avec feedback/correction, reprise après interruption, refus des artefacts obsolètes, porte PR configurable.
+- CLI opérateur minimale (services applicatifs uniquement, sortie JSON) :
+
+```bash
+export DATABASE_URL=postgresql+psycopg://...
+export SPECFLOW_OPERATORS_FILE=operators.json
+export SPECFLOW_OPERATOR_ID=alice
+uv run specflow-approvals pending
+uv run specflow-approvals show <request-id>
+uv run specflow-approvals artifact <request-id>
+uv run specflow-approvals approve <request-id> --comment "conforme"
+uv run specflow-approvals reject <request-id> --comment "à corriger"
+uv run specflow-approvals history --request-id <request-id>
+```
+
+Exemple de configuration locale (`operators.json`) : `{"operators": {"alice": {"roles": ["maintainer"], "permissions": ["approval.read", "approval.decide"]}}}`. Ce fichier n'est **pas** un mécanisme d'authentification forte : il définit l'autorisation locale de développement/test (ADR-0026). Limites MVP-2 : pas d'expiration/révocation, pas de `ExpireApprovalBinding`, pas de `four-eyes`/OQ-05, pas d'OIDC/OAuth.

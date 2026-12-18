@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 
@@ -58,6 +58,7 @@ class MaintenanceCycleStats:
     reconciliation_alerts: int = 0
     blocked_workflows: int = 0
     simulated_approvals: int = 0
+    approval_bridge_processed: int = 0
     errors: int = 0
 
 
@@ -81,6 +82,7 @@ class MaintenanceRunner:
         config: MaintenanceConfig | None = None,
         monotonic: Callable[[], float] = time.monotonic,
         simulated_approvals: Callable[[], int] | None = None,
+        extra_inbox_workers: Sequence[InboxWorker] = (),
     ) -> None:
         self._relay = relay
         self._inbox_worker = inbox_worker
@@ -92,6 +94,7 @@ class MaintenanceRunner:
         self._config = config or MaintenanceConfig()
         self._monotonic = monotonic
         self._simulated_approvals = simulated_approvals
+        self._extra_inbox_workers = tuple(extra_inbox_workers)
         self._cycle_lock = threading.Lock()
         self._state_lock = threading.Lock()
         self._stop_event = threading.Event()
@@ -203,6 +206,7 @@ class MaintenanceRunner:
             self._run_operation(stats, "recovery", lambda: self._run_recovery(stats, now))
             self._last_recovery = monotonic_now
         self._run_operation(stats, "inbox_consume", lambda: self._run_inbox(stats))
+        self._run_operation(stats, "approval_bridge_consume", lambda: self._run_extra_inbox(stats))
         self._run_operation(stats, "step_consume", lambda: self._run_steps(stats))
         if self._simulated_approvals is not None:
             self._run_operation(stats, "simulated_approvals", lambda: self._run_simulated_approvals(stats))
@@ -218,6 +222,7 @@ class MaintenanceRunner:
             "maintenance_cycle_completed",
             relay_published=stats.relay_published,
             inbox_processed=stats.inbox_processed,
+            approval_bridge_processed=stats.approval_bridge_processed,
             step_leases_recovered=stats.step_leases_recovered,
             steps_processed=stats.steps_processed,
             simulated_approvals=stats.simulated_approvals,
@@ -249,6 +254,15 @@ class MaintenanceRunner:
             if not self._inbox_worker.run_once():
                 break
             stats.inbox_processed += 1
+
+    def _run_extra_inbox(self, stats: MaintenanceCycleStats) -> None:
+        if not self._extra_inbox_workers:
+            return
+        for worker in self._extra_inbox_workers:
+            for _ in range(self._config.max_messages_per_cycle):
+                if not worker.run_once():
+                    break
+                stats.approval_bridge_processed += 1
 
     def _run_recovery(self, stats: MaintenanceCycleStats, now: datetime) -> None:
         self._maintenance.recover_expired_leases(now)

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
+from dataclasses import dataclass
 from datetime import datetime
 from typing import Protocol
 from uuid import UUID
@@ -85,6 +86,36 @@ class SddPort(Protocol):
         invocation_id: str,
         idempotency_key: str,
     ) -> ProducedExternalReference: ...
+
+
+@dataclass(frozen=True, slots=True)
+class ApprovalGateRequest:
+    workflow_run_id: UUID
+    workflow_step_id: UUID | None
+    step_name: str
+    gate_type: str
+    scope_id: UUID
+    artifact_id: UUID | None = None
+    artifact_type: str | None = None
+    artifact_version: int | None = None
+    artifact_version_id: UUID | None = None
+    content_hash: str | None = None
+    schema_version: int | None = None
+    correlation_id: str = ""
+    idempotency_key: str = ""
+    requested_by: str = "workflow_orchestrator"
+
+
+@dataclass(frozen=True, slots=True)
+class ApprovalGateHandle:
+    request_id: str
+    status: str
+
+
+class ApprovalPort(Protocol):
+    """Port publié vers Human Approval (création idempotente d'une demande de porte)."""
+
+    def request_approval(self, request: ApprovalGateRequest) -> ApprovalGateHandle: ...
 
 
 class StepExecutorPort(Protocol):

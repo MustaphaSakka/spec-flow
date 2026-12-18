@@ -31,3 +31,11 @@ class SddReferenceNotFoundError(WorkflowApplicationError):
 
 class SddOperationError(Exception):
     """Opération SDD refusée définitivement (validation, conflit ou règle métier)."""
+
+
+class ApprovalPortUnavailableError(WorkflowApplicationError):
+    """Port d'approbation humaine temporairement indisponible."""
+
+
+class ApprovalPortRejectedError(WorkflowApplicationError):
+    """Port d'approbation humaine a refusé la demande (erreur définitive)."""
