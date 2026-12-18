@@ -17,6 +17,29 @@ class _ContractModel(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
 
+class AgentIssueContext(_ContractModel):
+    title: str = Field(default="", max_length=512)
+    body: str = Field(default="", max_length=16000)
+    labels: tuple[str, ...] = Field(default=(), max_length=50)
+    html_url: str | None = Field(default=None, max_length=500)
+    state: str | None = Field(default=None, max_length=32)
+    repository_full_name: str | None = Field(default=None, max_length=200)
+    untrusted: Literal[True] = True
+
+
+class AgentInvocationMetadata(_ContractModel):
+    provider: str = Field(min_length=1, max_length=128)
+    model: str = Field(min_length=1, max_length=128)
+    prompt_version: str = Field(min_length=1, max_length=128)
+    input_tokens: int = Field(default=0, ge=0)
+    output_tokens: int = Field(default=0, ge=0)
+    total_tokens: int = Field(default=0, ge=0)
+    estimated_cost_usd: float | None = Field(default=None, ge=0.0)
+    latency_ms: float = Field(default=0.0, ge=0.0)
+    attempts: int = Field(default=1, ge=1)
+    request_id: str | None = Field(default=None, max_length=256)
+
+
 class AgentArtifactInput(_ContractModel):
     artifact_type: AgentArtifactType
     artifact_id: UUID
@@ -99,6 +122,7 @@ class AgentContext(_ContractModel):
     repository_id: int = Field(gt=0)
     issue_number: int = Field(gt=0)
     artifacts: tuple[AgentArtifactInput, ...] = ()
+    issue: AgentIssueContext | None = None
     feedback: dict[str, Any] | None = None
     constraints: tuple[str, ...] = ("bounded_context", "read_only_inputs")
     locale: str = Field(default="fr", min_length=2, max_length=16)
@@ -119,6 +143,7 @@ class AgentResult(_ContractModel):
     citations: tuple[AgentArtifactRef, ...] = ()
     confidence: Literal["LOW", "MEDIUM", "HIGH"] = "HIGH"
     error_code: str | None = Field(default=None, max_length=100)
+    invocation: AgentInvocationMetadata | None = None
 
     @model_validator(mode="after")
     def _validate_contract_outputs(self) -> AgentResult:
@@ -207,3 +232,14 @@ class AgentResult(_ContractModel):
 
 class AgentInvocationError(Exception):
     """Erreur de contrat ou d'exécution d'un agent (sans effet de bord)."""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        error_code: str = "AGENT_INVOCATION_ERROR",
+        retryable: bool = False,
+    ) -> None:
+        super().__init__(message)
+        self.error_code = error_code
+        self.retryable = retryable

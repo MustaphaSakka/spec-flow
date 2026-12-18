@@ -135,6 +135,7 @@ class StepExecutionRequest:
     workflow_state: str = ""
     feedback: dict[str, Any] | None = None
     iteration_counts: dict[str, int] | None = None
+    issue_context: dict[str, Any] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -196,8 +197,11 @@ class IssuePayload(BaseModel):
 
     id: int | None = None
     number: int = Field(gt=0)
-    title: str | None = None
-    state: str | None = None
+    title: str | None = Field(default=None, max_length=512)
+    body: str | None = Field(default=None, max_length=100_000)
+    labels: tuple[str, ...] = Field(default=(), max_length=50)
+    html_url: str | None = Field(default=None, max_length=500)
+    state: str | None = Field(default=None, max_length=32)
 
 
 class WorkflowRequestedPayload(BaseModel):

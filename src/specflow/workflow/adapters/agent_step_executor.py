@@ -9,6 +9,7 @@ from ...agent_execution.application.contracts import (
     AgentArtifactRef,
     AgentContext,
     AgentInvocationError,
+    AgentIssueContext,
     AgentResult,
 )
 from ...agent_execution.application.runtime import AgentRuntime
@@ -47,6 +48,32 @@ _STEP_AGENTS: dict[str, AgentName] = {
     "test": AgentName.TESTING,
     "review": AgentName.REVIEW,
     "create_pr": AgentName.PR,
+}
+
+
+_CONTENT_TYPES_BY_AGENT: dict[AgentName, frozenset[AgentArtifactType]] = {
+    AgentName.PRODUCT: frozenset(),
+    AgentName.SPECIFICATION: frozenset({AgentArtifactType.PRD}),
+    AgentName.ARCHITECTURE: frozenset(
+        {
+            AgentArtifactType.PRD,
+            AgentArtifactType.FUNCTIONAL_SPECIFICATION,
+            AgentArtifactType.ARCHITECTURE_DOCUMENT,
+            AgentArtifactType.TECHNICAL_SPECIFICATION,
+        }
+    ),
+    AgentName.PLANNING: frozenset(
+        {
+            AgentArtifactType.FUNCTIONAL_SPECIFICATION,
+            AgentArtifactType.ARCHITECTURE_DOCUMENT,
+            AgentArtifactType.TECHNICAL_SPECIFICATION,
+            AgentArtifactType.IMPLEMENTATION_PLAN,
+        }
+    ),
+    AgentName.CODING: frozenset(),
+    AgentName.TESTING: frozenset(),
+    AgentName.REVIEW: frozenset(),
+    AgentName.PR: frozenset(),
 }
 
 
@@ -95,24 +122,45 @@ class SimulatedAgentStepExecutor(StepExecutorPort):
                 error_code="SDD_OPERATION_REJECTED",
                 error_message=str(exc),
             )
-        context_artifacts = tuple(
-            AgentArtifactInput(
-                artifact_type=AgentArtifactType(snapshot.artifact_type),
-                artifact_id=snapshot.artifact_id,
-                version_id=snapshot.version_id,
-                version=snapshot.version,
-                content_hash=snapshot.content_hash,
-                schema_version=snapshot.schema_version,
-                status=snapshot.status,
-                freshness=snapshot.freshness,
-                approval_valid=snapshot.approval_valid,
-                usable=snapshot.usable,
-                revision=snapshot.revision,
-                content=None,
+        content_types = _CONTENT_TYPES_BY_AGENT.get(agent_name, frozenset())
+        context_artifacts_list: list[AgentArtifactInput] = []
+        try:
+            for snapshot in snapshots:
+                artifact_type = AgentArtifactType(snapshot.artifact_type)
+                content: dict[str, object] | None = None
+                if artifact_type in content_types:
+                    content = self._sdd.get_artifact_content(snapshot.artifact_id, snapshot.version)
+                context_artifacts_list.append(
+                    AgentArtifactInput(
+                        artifact_type=artifact_type,
+                        artifact_id=snapshot.artifact_id,
+                        version_id=snapshot.version_id,
+                        version=snapshot.version,
+                        content_hash=snapshot.content_hash,
+                        schema_version=snapshot.schema_version,
+                        status=snapshot.status,
+                        freshness=snapshot.freshness,
+                        approval_valid=snapshot.approval_valid,
+                        usable=snapshot.usable,
+                        revision=snapshot.revision,
+                        content=content,
+                    )
+                )
+        except SddUnavailableError as exc:
+            return StepExecutionResult(
+                outcome=StepExecutorOutcome.TRANSIENT_ERROR,
+                error_code="SDD_UNAVAILABLE",
+                error_message=str(exc),
             )
-            for snapshot in snapshots
-        )
+        except (SddReferenceNotFoundError, SddOperationError) as exc:
+            return StepExecutionResult(
+                outcome=StepExecutorOutcome.PERMANENT_ERROR,
+                error_code="SDD_OPERATION_REJECTED",
+                error_message=str(exc),
+            )
+        context_artifacts = tuple(context_artifacts_list)
         invocation_id = f"{request.workflow_run_id}:{request.step_name}:{request.attempt}"
+        issue = self._issue_context(request)
         context = AgentContext(
             invocation_id=invocation_id,
             workflow_run_id=request.workflow_run_id,
@@ -125,6 +173,7 @@ class SimulatedAgentStepExecutor(StepExecutorPort):
             repository_id=request.repository_id if request.repository_id > 0 else 1,
             issue_number=request.issue_number if request.issue_number > 0 else 1,
             artifacts=context_artifacts,
+            issue=issue,
             feedback=request.feedback,
             constraints=("bounded_context", "read_only_inputs", "sequential_single_agent"),
             locale="fr",
@@ -133,9 +182,14 @@ class SimulatedAgentStepExecutor(StepExecutorPort):
             agent_result = self._runtime.invoke(context)
         except AgentInvocationError as exc:
             return StepExecutionResult(
-                outcome=StepExecutorOutcome.PERMANENT_ERROR,
-                error_code="AGENT_INVOCATION_ERROR",
+                outcome=(
+                    StepExecutorOutcome.TRANSIENT_ERROR
+                    if exc.retryable
+                    else StepExecutorOutcome.PERMANENT_ERROR
+                ),
+                error_code=exc.error_code,
                 error_message=str(exc),
+                details={"error_code": exc.error_code, "retryable": exc.retryable},
             )
         if agent_result.status is AgentStatus.NEEDS_CLARIFICATION:
             return StepExecutionResult(
@@ -152,14 +206,54 @@ class SimulatedAgentStepExecutor(StepExecutorPort):
                 details={"summary": agent_result.summary, "questions": list(agent_result.questions)},
             )
         if agent_result.status is AgentStatus.FAILED:
+            failed_details: dict[str, object] = {"summary": agent_result.summary}
+            if agent_result.invocation is not None:
+                failed_details["invocation"] = agent_result.invocation.model_dump(mode="json")
             return StepExecutionResult(
                 outcome=StepExecutorOutcome.PERMANENT_ERROR,
                 error_code=agent_result.error_code or "AGENT_FAILED",
                 error_message=agent_result.summary,
                 feedback=agent_result.feedback,
-                details={"summary": agent_result.summary},
+                details=failed_details,
             )
         return self._persist_result(request, agent_name, context, agent_result)
+
+    @staticmethod
+    def _issue_context(request: StepExecutionRequest) -> AgentIssueContext | None:
+        raw = request.issue_context
+        if not isinstance(raw, dict):
+            return None
+        labels_raw = raw.get("labels")
+        labels = tuple(str(item)[:100] for item in labels_raw[:50]) if isinstance(labels_raw, list) else ()
+        title = str(raw.get("title") or "")[:512]
+        body = str(raw.get("body") or "")[:16000]
+        html_url = raw.get("html_url")
+        state = raw.get("state")
+        repository_full_name = raw.get("repository_full_name")
+        return AgentIssueContext(
+            title=title,
+            body=body,
+            labels=labels,
+            html_url=str(html_url)[:500] if isinstance(html_url, str) and html_url else None,
+            state=str(state)[:32] if isinstance(state, str) and state else None,
+            repository_full_name=(
+                str(repository_full_name)[:200]
+                if isinstance(repository_full_name, str) and repository_full_name
+                else None
+            ),
+        )
+
+    @staticmethod
+    def _provenance_kwargs(agent_result: AgentResult) -> dict[str, str]:
+        metadata = agent_result.invocation
+        if metadata is None:
+            return {}
+        model_name = f"{metadata.provider}:{metadata.model}"[:128]
+        return {
+            "agent_version": "mvp-3",
+            "prompt_version": metadata.prompt_version[:128],
+            "model": model_name,
+        }
 
     def _persist_result(
         self,
@@ -172,6 +266,7 @@ class SimulatedAgentStepExecutor(StepExecutorPort):
         produced_refs: list[ProducedExternalReference] = []
         created_refs: dict[str, AgentArtifactRef] = {}
         details = self._result_details(agent_result)
+        provenance = self._provenance_kwargs(agent_result)
         try:
             for index, proposal in enumerate(agent_result.artifacts):
                 outcome = self._persist_artifact(
@@ -181,6 +276,7 @@ class SimulatedAgentStepExecutor(StepExecutorPort):
                     proposal,
                     index,
                     created_refs,
+                    provenance,
                 )
                 if isinstance(outcome, StepExecutionResult):
                     return outcome
@@ -204,6 +300,9 @@ class SimulatedAgentStepExecutor(StepExecutorPort):
                     caller_actor_id=self._caller_actor_id,
                     invocation_id=context.invocation_id,
                     idempotency_key=_idempotency_key(request, f"ref:{index}:{reference.kind.value}"),
+                    agent_version=provenance.get("agent_version") if provenance else None,
+                    prompt_version=provenance.get("prompt_version") if provenance else None,
+                    model=provenance.get("model") if provenance else None,
                 )
                 produced_refs.append(produced)
         except SddUnavailableError as exc:
@@ -240,7 +339,11 @@ class SimulatedAgentStepExecutor(StepExecutorPort):
                 )
         return StepExecutionResult(
             outcome=StepExecutorOutcome.SUCCEEDED,
-            executor_ref=f"simulated:{agent_name.value}:{request.step_name}:{request.attempt}",
+            executor_ref=(
+                f"llm:{agent_name.value}:{request.step_name}:{request.attempt}"
+                if agent_result.invocation is not None
+                else f"simulated:{agent_name.value}:{request.step_name}:{request.attempt}"
+            ),
             feedback=agent_result.feedback,
             artifacts=tuple(produced_artifacts),
             external_references=tuple(produced_refs),
@@ -255,6 +358,7 @@ class SimulatedAgentStepExecutor(StepExecutorPort):
         proposal: AgentArtifactProposal,
         index: int,
         created_refs: Mapping[str, AgentArtifactRef],
+        provenance: Mapping[str, str] | None = None,
     ) -> ProducedArtifactRef | StepExecutionResult:
         try:
             expected_hash = compute_content_hash(
@@ -309,6 +413,9 @@ class SimulatedAgentStepExecutor(StepExecutorPort):
                 artifact_id=reusable.artifact_id if reusable is not None else None,
                 expected_version=reusable.revision if reusable is not None else None,
                 upstream_refs=upstream_refs,
+                agent_version=provenance.get("agent_version") if provenance else None,
+                prompt_version=provenance.get("prompt_version") if provenance else None,
+                model=provenance.get("model") if provenance else None,
             )
         if produced.status in ("VALIDATED", "APPROVED"):
             return ProducedArtifactRef(
@@ -327,6 +434,9 @@ class SimulatedAgentStepExecutor(StepExecutorPort):
             caller_actor_id=self._caller_actor_id,
             invocation_id=context.invocation_id,
             idempotency_key=_idempotency_key(request, f"validate:{index}:{proposal.artifact_type.value}"),
+            agent_version=provenance.get("agent_version") if provenance else None,
+            prompt_version=provenance.get("prompt_version") if provenance else None,
+            model=provenance.get("model") if provenance else None,
         )
         if validation.outcome != "PASSED":
             return StepExecutionResult(
@@ -427,6 +537,8 @@ class SimulatedAgentStepExecutor(StepExecutorPort):
             "confidence": agent_result.confidence,
             "questions": list(agent_result.questions),
         }
+        if agent_result.invocation is not None:
+            details["invocation"] = agent_result.invocation.model_dump(mode="json")
         if agent_result.test_result is not None:
             details["test_result"] = agent_result.test_result.model_dump(mode="json")
         if agent_result.review_report is not None:

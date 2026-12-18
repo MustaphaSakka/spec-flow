@@ -356,3 +356,7 @@ Implémentation dans `src/specflow/specification/` (domaine pur, application, ad
 | Audit append-only | `test_engine_core.py::test_propose_version_lifecycle...`, `test_postgres_specification_engine.py::test_full_engine_flow...` (chaîne + altération) |
 | Stockage de contenu et intégrité | `test_engine_core.py::test_validation_detects_content_integrity_failure`, `test_postgres_specification_engine.py::test_content_store_integrity_and_corruption_failure`, `test_engine_additional.py::test_filesystem_content_store_behaviour` |
 | Indépendance OpenSpec | `tests/architecture/test_specification_boundaries.py`, `import-linter` (8 contrats) |
+
+## MVP-3 — requête additive de contenu d'artefact
+
+`SpecificationEngine.get_artifact_content(artifact_id, version_number)` expose en lecture vérifiée le contenu canonique d'une version (contrôle de hash via le stockage adressé par hash), sans modifier les contrats ou schémas M2 existants. L'adaptateur `SpecificationEngineSddPort` l'expose à `workflow` via `SddPort.get_artifact_content` pour fournir aux agents cognitifs les contenus d'artefacts nécessaires (PRD, spécification fonctionnelle, architecture, spécification technique, plan).

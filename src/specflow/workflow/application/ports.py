@@ -3,7 +3,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Protocol
+from typing import Any, Protocol
 from uuid import UUID
 
 from ..domain.model import WorkflowRun
@@ -44,6 +44,8 @@ class SddPort(Protocol):
 
     def list_artifacts(self, scope_id: UUID) -> list[ArtifactSnapshot]: ...
 
+    def get_artifact_content(self, artifact_id: UUID, version: int) -> dict[str, Any]: ...
+
     def propose_artifact_version(
         self,
         *,
@@ -58,6 +60,9 @@ class SddPort(Protocol):
         artifact_id: UUID | None = None,
         expected_version: int | None = None,
         upstream_refs: Sequence[ArtifactRefPayload] = (),
+        agent_version: str | None = None,
+        prompt_version: str | None = None,
+        model: str | None = None,
     ) -> ProducedArtifactRef: ...
 
     def submit_for_validation(
@@ -70,6 +75,9 @@ class SddPort(Protocol):
         invocation_id: str,
         idempotency_key: str,
         expected_version: int | None = None,
+        agent_version: str | None = None,
+        prompt_version: str | None = None,
+        model: str | None = None,
     ) -> ValidationSnapshot: ...
 
     def record_external_reference(
@@ -85,6 +93,9 @@ class SddPort(Protocol):
         caller_actor_id: str,
         invocation_id: str,
         idempotency_key: str,
+        agent_version: str | None = None,
+        prompt_version: str | None = None,
+        model: str | None = None,
     ) -> ProducedExternalReference: ...
 
 

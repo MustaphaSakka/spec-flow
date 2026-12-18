@@ -249,6 +249,7 @@ class WorkflowOrchestratorService:
                 max_duration_seconds=self._config.max_duration_seconds,
             ),
             now=now,
+            issue_context=_issue_context_payload(payload, message.envelope.payload),
         )
         try:
             self._perform_transition(
@@ -1276,6 +1277,25 @@ class WorkflowOrchestratorService:
                 created_at=now,
             )
         )
+
+
+def _issue_context_payload(payload: WorkflowRequestedPayload, raw_event_payload: dict[str, Any]) -> dict[str, Any]:
+    raw_issue = raw_event_payload.get("issue")
+    raw_issue_dict = raw_issue if isinstance(raw_issue, dict) else {}
+    title = (payload.issue.title or "").strip()[:512]
+    body = (payload.issue.body or "").strip()[:16000]
+    labels = [str(item)[:100] for item in payload.issue.labels][:50]
+    content_hash = raw_issue_dict.get("contentHash") or raw_issue_dict.get("content_hash")
+    return {
+        "title": title,
+        "body": body,
+        "labels": labels,
+        "html_url": payload.issue.html_url,
+        "state": payload.issue.state,
+        "repository_full_name": payload.repository.full_name,
+        "content_hash": str(content_hash) if isinstance(content_hash, str) else None,
+        "untrusted": True,
+    }
 
 
 def _sdd_idempotency_key(prefix: str, scope_id: UUID, raw: str) -> str:

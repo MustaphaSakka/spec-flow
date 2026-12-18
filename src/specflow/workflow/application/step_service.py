@@ -224,6 +224,7 @@ class WorkflowStepService:
                     workflow_state=run.state.value,
                     feedback=dict(run.feedback) if run.feedback is not None else None,
                     iteration_counts=dict(run.iteration_counts),
+                    issue_context=dict(run.issue_context) if run.issue_context is not None else None,
                 )
                 claim_uow.save_workflow(run, created=False)
                 claim_uow.commit()

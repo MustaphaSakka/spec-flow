@@ -243,6 +243,7 @@ class SqlAlchemyWorkflowUnitOfWork:
             risk_level=str(row["risk_level"]) if row["risk_level"] is not None else None,
             iteration_counts=dict(row["iteration_counts"]) if isinstance(row["iteration_counts"], dict) else {},
             feedback=dict(row["feedback"]) if isinstance(row["feedback"], dict) else None,
+            issue_context=dict(row["issue_context"]) if isinstance(row.get("issue_context"), dict) else None,
             limits=limits,
             terminal_reason=str(row["terminal_reason"]) if row["terminal_reason"] is not None else None,
             escalation_reason=str(row["escalation_reason"]) if row["escalation_reason"] is not None else None,
@@ -407,6 +408,7 @@ class SqlAlchemyWorkflowUnitOfWork:
             "risk_level": run.risk_level,
             "iteration_counts": dict(run.iteration_counts),
             "feedback": run.feedback,
+            "issue_context": run.issue_context,
             "limits": {
                 "max_attempts_per_step": run.limits.max_attempts_per_step,
                 "max_steps": run.limits.max_steps,

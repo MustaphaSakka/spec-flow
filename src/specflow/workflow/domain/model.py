@@ -297,6 +297,7 @@ class WorkflowRun:
     risk_level: str | None = None
     iteration_counts: dict[str, int] = field(default_factory=dict)
     feedback: dict[str, Any] | None = None
+    issue_context: dict[str, Any] | None = None
     limits: WorkflowLimits = field(default_factory=WorkflowLimits)
     terminal_reason: str | None = None
     escalation_reason: str | None = None
@@ -331,6 +332,7 @@ class WorkflowRun:
         previous_workflow_run_id: WorkflowRunId | None,
         limits: WorkflowLimits,
         now: datetime,
+        issue_context: dict[str, Any] | None = None,
     ) -> WorkflowRun:
         ensure_aware(now, "now")
         return cls(
@@ -349,6 +351,7 @@ class WorkflowRun:
             source_intake_id=source_intake_id,
             source_delivery_id=source_delivery_id,
             previous_workflow_run_id=previous_workflow_run_id,
+            issue_context=issue_context,
             limits=limits,
             steps=[],
         )

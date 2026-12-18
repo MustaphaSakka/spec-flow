@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
+from typing import Any
 from uuid import UUID
 
 from ...specification.application.contracts.commands import (
@@ -106,15 +107,35 @@ class SpecificationEngineSddPort:
             )
         return snapshots
 
-    def _agent_caller(self, role: str, actor_id: str, invocation_id: str) -> SddCallerModel:
+    def get_artifact_content(self, artifact_id: UUID, version: int) -> dict[str, Any]:
+        try:
+            content = self._engine.get_artifact_content(artifact_id, version)
+        except SddNotFoundError as exc:
+            raise SddReferenceNotFoundError("artifact version not found") from exc
+        except (ApplicationError, SpecificationError) as exc:
+            raise self._map_permanent(exc) from exc
+        except Exception as exc:
+            raise SddUnavailableError(f"specification engine unavailable: {type(exc).__name__}") from exc
+        return dict(content)
+
+    def _agent_caller(
+        self,
+        role: str,
+        actor_id: str,
+        invocation_id: str,
+        *,
+        agent_version: str | None = None,
+        prompt_version: str | None = None,
+        model: str | None = None,
+    ) -> SddCallerModel:
         return SddCallerModel(
             kind=ActorKind.AGENT,
             role=role,
             actor_id=actor_id,
-            agent_version="mvp-sim-1",
+            agent_version=agent_version or "mvp-sim-1",
             invocation_id=invocation_id,
-            prompt_version="simulated-v1",
-            model="simulated",
+            prompt_version=prompt_version or "simulated-v1",
+            model=model or "simulated",
         )
 
     def _map_permanent(self, exc: Exception) -> SddOperationError:
@@ -134,6 +155,9 @@ class SpecificationEngineSddPort:
         artifact_id: UUID | None = None,
         expected_version: int | None = None,
         upstream_refs: Sequence[ArtifactRefPayload] = (),
+        agent_version: str | None = None,
+        prompt_version: str | None = None,
+        model: str | None = None,
     ) -> ProducedArtifactRef:
         from ...specification.domain.value_objects import ArtifactType
 
@@ -155,7 +179,14 @@ class SpecificationEngineSddPort:
             artifact_type=artifact_kind,
             schema_version=schema_version,
             content=content,
-            caller=self._agent_caller(caller_role, caller_actor_id, invocation_id),
+            caller=self._agent_caller(
+                caller_role,
+                caller_actor_id,
+                invocation_id,
+                agent_version=agent_version,
+                prompt_version=prompt_version,
+                model=model,
+            ),
             idempotency_key=idempotency_key,
             artifact_id=artifact_id,
             expected_version=expected_version,
@@ -187,11 +218,21 @@ class SpecificationEngineSddPort:
         invocation_id: str,
         idempotency_key: str,
         expected_version: int | None = None,
+        agent_version: str | None = None,
+        prompt_version: str | None = None,
+        model: str | None = None,
     ) -> ValidationSnapshot:
         command = SubmitForValidationCommand(
             artifact_id=artifact_id,
             version_id=version_id,
-            caller=self._agent_caller(caller_role, caller_actor_id, invocation_id),
+            caller=self._agent_caller(
+                caller_role,
+                caller_actor_id,
+                invocation_id,
+                agent_version=agent_version,
+                prompt_version=prompt_version,
+                model=model,
+            ),
             idempotency_key=idempotency_key,
             expected_version=expected_version,
         )
@@ -222,6 +263,9 @@ class SpecificationEngineSddPort:
         caller_actor_id: str,
         invocation_id: str,
         idempotency_key: str,
+        agent_version: str | None = None,
+        prompt_version: str | None = None,
+        model: str | None = None,
     ) -> ProducedExternalReference:
         from ...specification.domain.value_objects import ExternalReferenceKind
 
@@ -236,7 +280,14 @@ class SpecificationEngineSddPort:
             external_version=external_version,
             content_hash=content_hash,
             source_context=source_context,
-            caller=self._agent_caller(caller_role, caller_actor_id, invocation_id),
+            caller=self._agent_caller(
+                caller_role,
+                caller_actor_id,
+                invocation_id,
+                agent_version=agent_version,
+                prompt_version=prompt_version,
+                model=model,
+            ),
             idempotency_key=idempotency_key,
         )
         try:

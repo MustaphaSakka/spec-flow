@@ -384,8 +384,6 @@ forbidden_modules = [
     "sqlalchemy",
     "alembic",
     "psycopg",
-    "httpx",
-    "jsonschema",
     "opentelemetry",
     "openai",
     "anthropic",

@@ -2,7 +2,7 @@
 
 **Plateforme multi-agent de développement logiciel pilotée par les spécifications (Spec-Driven Development), de la GitHub Issue à la Pull Request.**
 
-> Statut : **M0 — validé et archivé ; M1 — implémenté** (archivage OpenSpec en attente de revue) ; **M2 — Production SDD Engine : implémenté** (revue et archivage OpenSpec en attente) ; **M3 — Workflow Orchestration & Human Approval : M3.1 implémenté et testé** (Event Delivery + Workflow Orchestrator), **M3.2 non démarré** (Human Approval réel, `ExpireApprovalBinding`, ponts SDD) ; **MVP-1 implémenté et testé** (orchestration déterministe avec 8 agents simulés, en attente de revue) ; **MVP-2 implémenté et testé** (approbations humaines persistées minimales, identité locale et CLI opérateur, en attente de revue) ; **MVP-3 à MVP-5 non démarrés**.
+> Statut : **M0 — validé et archivé ; M1 — implémenté** (archivage OpenSpec en attente de revue) ; **M2 — Production SDD Engine : implémenté** (revue et archivage OpenSpec en attente) ; **M3 — Workflow Orchestration & Human Approval : M3.1 implémenté et testé** (Event Delivery + Workflow Orchestrator), **M3.2 non démarré** (Human Approval réel, `ExpireApprovalBinding`, ponts SDD) ; **MVP-1 implémenté et testé** (orchestration déterministe avec 8 agents simulés, en attente de revue) ; **MVP-2 implémenté et testé** (approbations humaines persistées minimales, identité locale et CLI opérateur, en attente de revue) ; **MVP-3 implémenté et testé** (4 agents cognitifs via LlmGateway, 4 agents simulés, mode CI déterministe, en attente de revue) ; **MVP-4 à MVP-5 non démarrés**.
 
 ## Vision
 
@@ -184,3 +184,35 @@ uv run specflow-approvals history --request-id <request-id>
 ```
 
 Exemple de configuration locale (`operators.json`) : `{"operators": {"alice": {"roles": ["maintainer"], "permissions": ["approval.read", "approval.decide"]}}}`. Ce fichier n'est **pas** un mécanisme d'authentification forte : il définit l'autorisation locale de développement/test (ADR-0026). Limites MVP-2 : pas d'expiration/révocation, pas de `ExpireApprovalBinding`, pas de `four-eyes`/OQ-05, pas d'OIDC/OAuth.
+
+## MVP-3 — Agents cognitifs (Product, Specification, Architecture, Planning)
+
+- **LlmGateway** : port applicatif dans `src/specflow/agent_execution/application/` (messages système/utilisateur, schéma JSON, génération, métadonnées, erreurs normalisées). Adaptateur réel `OpenAICompatibleLlmAdapter` (HTTP `httpx`) configurable par variables d'environnement `SPECFLOW_LLM_*` / `LLM_*` : provider, URL de base, clé API, modèle, mode de sortie structurée, timeouts, retries, budgets et tarifs optionnels. Aucun SDK fournisseur, aucun endpoint/modèle par défaut, aucun secret dans le dépôt. Choix MVP-3 documenté (ADR-0027) : endpoint OpenAI-compatible pour `deepseek-v4.1` via OpenCode Go.
+- **Agents cognitifs** : Product, Specification, Architecture et Planning avec prompts versionnés `v1` dans `src/specflow/agent_execution/prompts/`, contrats Pydantic stricts, validation avant persistance M2, statuts `NEEDS_CLARIFICATION`/`REFUSED` distincts des erreurs LLM. Coding/Testing/Review/PR restent simulés. Roster hybride séquentiel activé par `MvpScenarioConfig(agent_mode="cognitive")`.
+- **Fiabilité/sécurité** : `ResilientLlmGateway` (timeout, retries bornés pour erreurs transitoires, budgets configurables, spans `llm.chat`), `AgentInvocationMetadata` persistée dans les événements d'étape et la provenance M2, contexte borné avec issue persistée (`workflow_runs.issue_context`, migration `0006_mvp_3_issue_context`) et données `<untrusted_context>`, aucun outil/Git/DB/GitHub.
+- **Mode CI déterministe** : `DeterministicLlmGateway` (`deterministic-fake`) exécute le pipeline complet sans réseau ni secret ; le test de contrat réel est séparé et opt-in (`SPECFLOW_LLM_CONTRACT_TEST=1`).
+
+### Lancer le pipeline en mode CI déterministe (sans secret ni réseau)
+
+```bash
+SPECFLOW_LLM_MODE=deterministic uv run pytest tests/integration/test_postgres_mvp_3_cognitive_agents.py -q
+```
+
+### Lancer le pipeline en mode réel (exemple OpenAI-compatible / DeepSeek via OpenCode Go)
+
+```bash
+export SPECFLOW_LLM_MODE=openai_compatible
+export SPECFLOW_LLM_PROVIDER_NAME=opencode_go
+export SPECFLOW_LLM_BASE_URL="<url-de-base-openai-compatible>"
+export SPECFLOW_LLM_API_KEY="<secret-fourni-par-votre-environnement>"
+export SPECFLOW_LLM_MODEL="deepseek-v4.1"
+export DATABASE_URL="<url-postgresql>"
+export SPECFLOW_CONTENT_STORE_PATH=".specflow-content"
+# Les approbations humaines SPEC/PLAN/PR restent obligatoires :
+# lancer le workflow avec build_persisted_mvp_runtime(MvpScenarioConfig(agent_mode="cognitive")),
+# puis décider via `uv run specflow-approvals pending/approve/reject`.
+# Test de contrat réel optionnel :
+SPECFLOW_LLM_CONTRACT_TEST=1 uv run pytest tests/contract/test_llm_provider_contract.py -q
+```
+
+Valeurs par défaut documentées (surchargeables via `SPECFLOW_LLM_*`) : `temperature=0.0`, `max_output_tokens=4096`, `timeout_seconds=30`, `max_attempts=3`, backoff `1s → 30s` avec jitter `0.2`, `max_prompt_characters=48000`, budget durée `60s` ; budgets tokens/coût optionnels (`max_total_tokens`, `max_estimated_cost_usd`) sans seuil métier inventé. Limites MVP-3 : Langfuse non opérationnel/non requis (OTel technique uniquement), aucun outil réel, aucun workspace/sandbox/Git/GitHub/PR réel, Coding/Testing/Review/PR simulés.

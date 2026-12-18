@@ -132,3 +132,8 @@ Objectifs indicatifs (à affiner) : alerte si coût par workflow > seuil configu
 - **Optionnel** : si activé, l'adaptateur traduit les spans d'invocation LLM vers l'API Langfuse (traces, générations, scores d'évaluation) ; s'il est indisponible, la télémétrie OTel du chemin critique n'est pas bloquée (export asynchrone/best effort).
 - **Données** : mêmes règles d'expurgation et de classification que les autres exports ; prompts complets exportés uniquement si la politique le permet.
 - **Port** : `ObservabilityPort` + `LlmObservabilityPort`, implémentations `OtelAdapter` et `LangfuseAdapter` interchangeables.
+
+## 9. Implémentation MVP-3
+
+- Spans techniques OTel émis : `agent.invocation` (workflow_run_id, step_name, attempt, invocation_id, agent_name, correlation_id, provider, model, prompt_version, input_tokens, output_tokens, total_tokens, estimated_cost_usd, llm_attempts, latency_ms, status/outcome, error_code) et `llm.chat` (mêmes identifiants de corrélation, provider/modèle, tentative LLM, caractères du prompt, tokens, latence, finish_reason, outcome, error_code, retryable). Aucun contenu de prompt, corps d'issue, artefact ou secret n'est attaché aux spans/logs.
+- Langfuse : aucune abstraction Langfuse opérationnelle n'existait avant MVP-3 et aucune dépendance n'a été introduite ; OTel reste l'observabilité technique unique du pipeline. Un adaptateur Langfuse optionnel reste différé derrière un port futur (ADR-0009/ADR-0027).

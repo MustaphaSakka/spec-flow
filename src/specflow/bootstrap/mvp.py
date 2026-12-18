@@ -4,6 +4,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
+from typing import Literal
 from uuid import UUID, uuid4
 
 from sqlalchemy import Connection, Engine, insert
@@ -12,6 +13,9 @@ from ..agent_execution.adapters.simulated import (
     SimulatedAgentBehavior,
     default_simulated_agents,
 )
+from ..agent_execution.application.llm_contracts import LlmGenerationConfig
+from ..agent_execution.application.ports import LlmGateway
+from ..agent_execution.application.prompts import PromptRegistry
 from ..agent_execution.application.runtime import AgentRuntime
 from ..bootstrap.approval_bridge import ApprovalBridgeHandler
 from ..bootstrap.human_approval import (
@@ -53,6 +57,12 @@ from ..workflow.bootstrap.simulated_approvals import (
     SimulatedApprovalConfig,
     SimulatedApprovalProcessor,
 )
+from .llm import (
+    LlmSettings,
+    build_hybrid_agent_roster,
+    build_llm_gateway,
+    llm_generation_config,
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -63,6 +73,7 @@ class MvpScenarioConfig:
     max_correction_iterations: int = 3
     pr_gate_enabled: bool = True
     simulated_approvals_enabled: bool = False
+    agent_mode: Literal["simulated", "cognitive"] = "simulated"
     testing_failures: int = 0
     review_changes_requested: int = 0
     product_validation_failures: int = 0
@@ -83,6 +94,8 @@ class MvpScenarioConfig:
             raise ValueError("step_lease_ttl_seconds must be positive")
         if self.inbox_max_attempts <= 0:
             raise ValueError("inbox_max_attempts must be positive")
+        if self.agent_mode not in ("simulated", "cognitive"):
+            raise ValueError("agent_mode must be 'simulated' or 'cognitive'")
 
 
 @dataclass(frozen=True)
@@ -96,6 +109,8 @@ class MvpRuntime:
     human_approval: HumanApprovalService | None = None
     specification_engine: SpecificationEngine | None = None
     approval_gateway_adapter: HumanApprovalGatewayAdapter | None = None
+    llm_gateway: LlmGateway | None = None
+    prompt_registry: PromptRegistry | None = None
 
 
 @dataclass(frozen=True)
@@ -144,6 +159,10 @@ def build_mvp_runtime(
     identity_provider: IdentityProviderPort | None = None,
     human_approval_service: HumanApprovalService | None = None,
     approval_gateway_adapter: HumanApprovalGatewayAdapter | None = None,
+    llm_gateway: LlmGateway | None = None,
+    llm_settings: LlmSettings | None = None,
+    prompt_registry: PromptRegistry | None = None,
+    llm_generation: LlmGenerationConfig | None = None,
 ) -> MvpRuntime:
     active_config = config if config is not None else MvpScenarioConfig()
     runtime_clock = clock if clock is not None else SystemClock()
@@ -157,13 +176,32 @@ def build_mvp_runtime(
 
     workflow_uow_factory = SqlAlchemyWorkflowUnitOfWorkFactory(engine, inbox_factory)
     sdd_port = SpecificationEngineSddPort(specification_engine)
-    agents = default_simulated_agents(
-        SimulatedAgentBehavior(
-            testing_failures=active_config.testing_failures,
-            review_changes_requested=active_config.review_changes_requested,
-            product_validation_failures=active_config.product_validation_failures,
-        )
+    simulated_behavior = SimulatedAgentBehavior(
+        testing_failures=active_config.testing_failures,
+        review_changes_requested=active_config.review_changes_requested,
+        product_validation_failures=active_config.product_validation_failures,
     )
+    effective_gateway: LlmGateway | None = llm_gateway
+    effective_prompts: PromptRegistry | None = prompt_registry
+    if active_config.agent_mode == "cognitive":
+        if effective_gateway is None:
+            llm_settings_value = llm_settings if llm_settings is not None else LlmSettings()
+            effective_gateway = build_llm_gateway(
+                llm_settings_value,
+                tracer=runtime_tracer,
+                logger=runtime_logger,
+                metrics=runtime_metrics,
+            )
+            if llm_generation is None:
+                llm_generation = llm_generation_config(llm_settings_value)
+        agents = build_hybrid_agent_roster(
+            llm_gateway=effective_gateway,
+            prompt_registry=effective_prompts,
+            generation=llm_generation,
+            simulated_behavior=simulated_behavior,
+        )
+    else:
+        agents = default_simulated_agents(simulated_behavior)
     agent_runtime = AgentRuntime(agents, tracer=runtime_tracer)
     simulated_executor = SimulatedAgentStepExecutor(runtime=agent_runtime, sdd=sdd_port)
     step_executor: StepExecutorPort = executor if executor is not None else simulated_executor
@@ -260,6 +298,8 @@ def build_mvp_runtime(
         human_approval=service if not active_config.simulated_approvals_enabled else None,
         specification_engine=specification_engine,
         approval_gateway_adapter=gateway_adapter,
+        llm_gateway=effective_gateway if active_config.agent_mode == "cognitive" else None,
+        prompt_registry=effective_prompts if active_config.agent_mode == "cognitive" else None,
     )
 
 
@@ -276,8 +316,12 @@ def build_persisted_mvp_runtime(
     tracer: TechnicalTracer | None = None,
     auto_start_maintenance: bool = False,
     executor: StepExecutorPort | None = None,
+    llm_gateway: LlmGateway | None = None,
+    llm_settings: LlmSettings | None = None,
+    prompt_registry: PromptRegistry | None = None,
+    llm_generation: LlmGenerationConfig | None = None,
 ) -> MvpRuntime:
-    """Compose le runtime MVP-2 avec approbations humaines réellement persistées (schéma approval)."""
+    """Compose le runtime MVP-2/MVP-3 avec approbations persistées et agents simulés ou cognitifs."""
     active_config = config if config is not None else MvpScenarioConfig()
     if active_config.simulated_approvals_enabled:
         raise ValueError("persisted MVP runtime requires simulated_approvals_enabled=False")
@@ -325,6 +369,10 @@ def build_persisted_mvp_runtime(
         identity_provider=identity_provider,
         human_approval_service=service,
         approval_gateway_adapter=gateway_adapter,
+        llm_gateway=llm_gateway,
+        llm_settings=llm_settings,
+        prompt_registry=prompt_registry,
+        llm_generation=llm_generation,
     )
 
 
@@ -405,6 +453,10 @@ def run_mvp_scenario(
     auto_start_maintenance: bool = False,
     identity_provider: IdentityProviderPort | None = None,
     content_store_path: Path | None = None,
+    llm_gateway: LlmGateway | None = None,
+    llm_settings: LlmSettings | None = None,
+    prompt_registry: PromptRegistry | None = None,
+    llm_generation: LlmGenerationConfig | None = None,
 ) -> MvpScenarioResult:
     """Scénario automatisé : lance un WorkflowRequested de test et observe jusqu'à l'état final."""
     if auto_start_maintenance:
@@ -421,6 +473,10 @@ def run_mvp_scenario(
             config=active_config,
             clock=runtime_clock,
             auto_start_maintenance=False,
+            llm_gateway=llm_gateway,
+            llm_settings=llm_settings,
+            prompt_registry=prompt_registry,
+            llm_generation=llm_generation,
         )
     else:
         del specification_engine, approval_gateway
@@ -436,6 +492,10 @@ def run_mvp_scenario(
             config=active_config,
             clock=runtime_clock,
             auto_start_maintenance=False,
+            llm_gateway=llm_gateway,
+            llm_settings=llm_settings,
+            prompt_registry=prompt_registry,
+            llm_generation=llm_generation,
         )
     seed_workflow_requested(
         engine,

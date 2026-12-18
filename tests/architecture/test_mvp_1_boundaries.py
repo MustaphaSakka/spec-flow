@@ -80,14 +80,9 @@ def test_agent_execution_application_ignores_adapters_workflow_and_persistence()
 
 
 def test_agent_execution_adapters_ignore_workflow_and_persistence() -> None:
-    forbidden = COMMON_FORBIDDEN | {"opentelemetry", "specflow.agent_execution.domain"}
-    # Les adaptateurs simulés peuvent utiliser les contrats/domaine du module agent_execution uniquement.
-    violations = _violations(_imports_in(AGENTS / "adapters"), forbidden) - {
-        "specflow.agent_execution.application.contracts",
-        "specflow.agent_execution.application.ports",
-        "specflow.agent_execution.domain.value_objects",
-    }
-    assert violations == set()
+    # Les adaptateurs LLM peuvent utiliser httpx/jsonschema (HTTP + validation de schéma) mais aucun SDK fournisseur.
+    forbidden = (COMMON_FORBIDDEN - {"httpx"}) | {"opentelemetry"}
+    assert _violations(_imports_in(AGENTS / "adapters"), forbidden) == set()
 
 
 def test_agents_never_import_workflow_state_or_persistence_anywhere() -> None:

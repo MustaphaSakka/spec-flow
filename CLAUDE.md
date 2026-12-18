@@ -16,7 +16,7 @@ Objectif : une plateforme robuste, industrialisable et extensible, fondée sur u
 - **M2 `specification`** : implémenté et testé.
 - **M3.1 `event_delivery` + `workflow`** : implémenté et testé.
 - **M3.2 (`human_approval`, ponts SDD, `ExpireApprovalBinding`)** : sous-ensemble minimal d'approbations humaines persistées livré par MVP-2 ; expiration/révocation, `ExpireApprovalBinding` et politiques avancées restent non démarrés.
-- **MVP — Pipeline agentique minimal** : **MVP-0 cadré** (documentation, ADR-0025, OpenSpec, en attente de revue) ; **MVP-1 implémenté et testé** (orchestration déterministe avec 8 agents simulés, en attente de revue) ; **MVP-2 implémenté et testé** (approbations humaines persistées minimales, identité locale et CLI opérateur, en attente de revue) ; **MVP-3 à MVP-5 non démarrés**.
+- **MVP — Pipeline agentique minimal** : **MVP-0 cadré** (documentation, ADR-0025, OpenSpec, en attente de revue) ; **MVP-1 implémenté et testé** (orchestration déterministe avec 8 agents simulés, en attente de revue) ; **MVP-2 implémenté et testé** (approbations humaines persistées minimales, identité locale et CLI opérateur, en attente de revue) ; **MVP-3 implémenté et testé** (4 agents cognitifs Product/Specification/Architecture/Planning via LlmGateway, 4 agents simulés, mode CI déterministe, en attente de revue) ; **MVP-4 à MVP-5 non démarrés**.
 
 ## 1bis. Priorité MVP
 
@@ -55,13 +55,13 @@ Règles d'orchestration :
 Stack de référence (vérifier `pyproject.toml`, `uv.lock` et le code avant toute introduction) :
 
 - Python 3.12+, `uv` pour la gestion des dépendances et l'exécution.
-- FastAPI, Pydantic v2, pydantic-settings.
+- FastAPI, Pydantic v2, pydantic-settings, httpx (client HTTP runtime pour l'adaptateur LLM OpenAI-compatible).
 - SQLAlchemy 2.0 (Core synchrone), psycopg 3, PostgreSQL.
 - Alembic pour les migrations réversibles.
 - Pytest, Testcontainers PostgreSQL (`postgres:16-alpine`), httpx.
 - Ruff, mypy strict, import-linter.
 - OpenTelemetry (`opentelemetry-api`) pour l'observabilité **technique** uniquement.
-- Langfuse est réservé à l'observabilité et à l'évaluation **IA** (optionnel derrière abstraction à partir de MVP-3 ; aucune dépendance Langfuse en M3.1/MVP-0 à MVP-2). Ne jamais mélanger les spans techniques OTel et l'observabilité IA.
+- Langfuse est réservé à l'observabilité et à l'évaluation **IA** (optionnel derrière abstraction à partir de MVP-3 ; aucune dépendance Langfuse en M3.1/MVP-0 à MVP-2, et aucune abstraction Langfuse opérationnelle livrée en MVP-3 : OTel technique uniquement). Ne jamais mélanger les spans techniques OTel et l'observabilité IA.
 
 Ne pas ajouter de dépendance sans justification. Toujours examiner les versions et dépendances existantes.
 
@@ -83,7 +83,7 @@ Bounded contexts et responsabilités :
 - `event_delivery` (schéma `eventing`) : consommation fiable des outbox productrices ; ne possède pas les tables outbox des producteurs.
 - `workflow` (schéma `workflow`) : état et transitions des `WorkflowRun`, `WorkflowStep`, `StepAttempt`, commandes, outbox workflow.
 - `human_approval` (schéma `approval`) : créé en MVP-2 (demandes/décisions persistées, identité locale, historique, outbox ; statuts `PENDING/APPROVED/REJECTED`) ; expiration/révocation et politiques avancées différées.
-- `agent_execution` : créé en MVP-1 (domaine pur, contrats Pydantic des 8 agents, runtime simulé déterministe) ; ne dépend jamais de `workflow`. `code_repository`, `quality_review` : prévus par MVP-4/MVP-5 ; non créés à ce jour.
+- `agent_execution` : créé en MVP-1 et étendu en MVP-3 (domaine pur, contrats Pydantic des 8 agents, LlmGateway, prompts versionnés, 4 agents cognitifs et adaptateur OpenAI-compatible configurable, runtime simulé déterministe) ; ne dépend jamais de `workflow` ni d'un SDK fournisseur dans le domaine/application. `code_repository`, `quality_review` : prévus par MVP-4/MVP-5 ; non créés à ce jour.
 - `human_approval` ne dépend jamais directement de `workflow` ni de `specification` : intégration par ports, outbox/inbox et adaptateurs de composition dans `src/specflow/bootstrap/`.
 - `shared` : uniquement des abstractions techniques transverses ; aucune logique métier.
 

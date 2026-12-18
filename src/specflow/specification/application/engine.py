@@ -1682,6 +1682,20 @@ class SpecificationEngine:
         finally:
             uow.rollback()
 
+    def get_artifact_content(self, artifact_id: UUID, version_number: int) -> dict[str, Any]:
+        """Contenu canonique vérifié d'une version d'artefact (lecture applicative publiée)."""
+        uow = self._uow_factory.create()
+        uow.begin()
+        try:
+            artifact = self._require_artifact(uow, ArtifactId(artifact_id))
+            try:
+                version = artifact.find_version_by_number(version_number)
+            except InvalidValueError as exc:
+                raise NotFoundError("artifact version not found") from exc
+            return self._load_verified_content(artifact_type=artifact.artifact_type, version=version)
+        finally:
+            uow.rollback()
+
     def get_version(self, artifact_id: UUID, version_number: int) -> ArtifactVersionView:
         uow = self._uow_factory.create()
         uow.begin()
